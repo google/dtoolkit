@@ -553,10 +553,17 @@ impl<'a> FdtMut<&'a mut [u8]> {
     ///
     /// # Safety
     ///
-    /// The `data` pointer must be a valid pointer to a Flattened Device Tree
-    /// (FDT) blob. The memory region starting at `data` and spanning
-    /// `totalsize` bytes (as specified in the FDT header) must be valid and
-    /// accessible for reading.
+    /// - `data` must be non-null and valid for reading at least
+    ///   `size_of::<FdtHeader>()` (40) initialized bytes containing a valid FDT
+    ///   header.
+    /// - The header's `totalsize` must be at least 40 and at most `isize::MAX`,
+    ///   and the memory region starting at `data` and spanning `totalsize`
+    ///   bytes must lie within a single allocated object, be initialized, and
+    ///   be valid for both reads and writes.
+    /// - The returned lifetime `'a` is unbounded (not tied to any input
+    ///   lifetime); access to this memory region must be exclusive, with no
+    ///   other references or pointer accesses (reads or writes) to the same
+    ///   memory for the entire lifetime `'a`.
     #[expect(
         unsafe_code,
         reason = "Having a methods that reads a Device Tree from a raw pointer is useful for \
@@ -565,19 +572,14 @@ impl<'a> FdtMut<&'a mut [u8]> {
     )]
     #[must_use]
     pub unsafe fn from_raw_unchecked(data: *mut u8) -> Self {
-        // SAFETY: The caller guarantees that `data` is a valid pointer to a
-        // Flattened Device Tree (FDT) blob. We are reading an
-        // `FdtHeader` from this pointer, which is a `#[repr(C,
-        // packed)]` struct. The `totalsize` field of this header is
-        // then used to determine the total size of the FDT
-        // blob. The caller must ensure that the memory at `data` is valid for
-        // at least `size_of::<FdtHeader>()` bytes.
+        // SAFETY: The caller guarantees that `data` is non-null and valid for
+        // reading at least `size_of::<FdtHeader>()` initialized bytes;
+        // `read_unaligned` handles arbitrary pointer alignment.
         let header = unsafe { ptr::read_unaligned(data.cast::<FdtHeader>()) };
         let size = header.totalsize() as usize;
-        // SAFETY: The caller must ensure that `data` is a valid pointer to a
-        // Flattened Device Tree (FDT) blob. The caller must ensure the
-        // `data` spans `totalsize` bytes (as specified in the FDT
-        // header).
+        // SAFETY: The caller guarantees exclusive read/write access to
+        // `totalsize` initialized bytes within one allocated object (with
+        // `totalsize <= isize::MAX`) for the lifetime `'a`.
         let slice = unsafe { core::slice::from_raw_parts_mut(data, size) };
         Self::new_unchecked(slice)
     }
@@ -595,12 +597,18 @@ impl<'a> FdtMut<&'a mut [u8]> {
     ///
     /// # Safety
     ///
-    /// If `options.max_size >= size_of::<FdtHeader>()` (40 bytes), `data` must
-    /// be valid and accessible for reading at least 8 bytes (`magic` and
-    /// `totalsize`), and if the header contains a valid FDT magic number and
-    /// `40 <= totalsize <= options.max_size`, the memory region starting at
-    /// `data` and spanning `totalsize` bytes must be valid and accessible for
-    /// reading and writing for the lifetime `'a`.
+    /// - If `options.max_size >= size_of::<FdtHeader>()` (40 bytes), `data`
+    ///   must be non-null and valid for reading at least 8 initialized bytes
+    ///   (`magic` and `totalsize`).
+    /// - If the header contains a valid FDT magic number and `40 <= totalsize
+    ///   <= options.max_size` (and `totalsize <= isize::MAX`), the memory
+    ///   region starting at `data` and spanning `totalsize` bytes must lie
+    ///   within a single allocated object, be initialized, and be valid for
+    ///   both reads and writes.
+    /// - The returned lifetime `'a` is unbounded (not tied to any input
+    ///   lifetime); access to this memory region must be exclusive, with no
+    ///   other references or pointer accesses (reads or writes) to the same
+    ///   memory for the entire lifetime `'a`.
     ///
     /// # Errors
     ///
@@ -651,11 +659,16 @@ impl<'a> FdtMut<&'a mut [u8]> {
     ///
     /// # Safety
     ///
-    /// The `data` pointer must be valid and accessible for reading at least
-    /// 8 bytes (`magic` and `totalsize`), and if the header contains a valid
-    /// FDT magic number and `totalsize >= 40`, the memory region starting at
-    /// `data` and spanning `totalsize` bytes must be valid and accessible for
-    /// reading and writing for the lifetime `'a`.
+    /// - `data` must be non-null and valid for reading at least 8 initialized
+    ///   bytes (`magic` and `totalsize`).
+    /// - If the header contains a valid FDT magic number and `40 <= totalsize
+    ///   <= isize::MAX`, the memory region starting at `data` and spanning
+    ///   `totalsize` bytes must lie within a single allocated object, be
+    ///   initialized, and be valid for both reads and writes.
+    /// - The returned lifetime `'a` is unbounded (not tied to any input
+    ///   lifetime); access to this memory region must be exclusive, with no
+    ///   other references or pointer accesses (reads or writes) to the same
+    ///   memory for the entire lifetime `'a`.
     ///
     /// # Errors
     ///
