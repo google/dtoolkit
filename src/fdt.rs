@@ -164,15 +164,22 @@ pub struct FdtOptions {
     ///
     /// Defaults to `false`.
     pub strict_name_length: bool,
-    /// Maximum allowed size (in bytes) of the FDT blob (`totalsize`).
+    /// Maximum allowed size (in bytes) of the FDT blob (`totalsize`) when
+    /// parsing.
+    ///
+    /// This limit is only checked during initial parsing and validation; when
+    /// constructing an [`FdtMut`](crate::fdt_mut::FdtMut), subsequent mutations
+    /// are bounded by the underlying [`FdtBuffer`](crate::fdt_mut::FdtBuffer),
+    /// not `max_size`.
     ///
     /// Defaults to `usize::MAX`.
     pub max_size: usize,
     /// Maximum allowed node nesting depth (number of nested nodes, including
-    /// the root node).
+    /// the root node) when parsing.
     ///
-    /// For example, `1` allows only the root node and `2` allows the root node
-    /// and its direct children. Defaults to `64`.
+    /// This limit is only checked during initial parsing and validation. For
+    /// example, `1` allows only the root node and `2` allows the root node and
+    /// its direct children. Defaults to `64`.
     pub max_depth: usize,
 }
 
@@ -201,7 +208,9 @@ impl FdtOptions {
         self
     }
 
-    /// Sets the maximum allowed size (in bytes) of the FDT blob.
+    /// Sets the maximum allowed size (in bytes) of the FDT blob when parsing.
+    ///
+    /// See [`FdtOptions::max_size`] for details.
     #[must_use]
     pub const fn max_size(mut self, max_size: usize) -> Self {
         self.max_size = max_size;

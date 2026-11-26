@@ -155,6 +155,12 @@ impl<B: FdtBuffer> FdtMut<B> {
     /// Creates a new mutable FDT from a buffer using the specified
     /// [`FdtOptions`].
     ///
+    /// The `options` (including [`FdtOptions::max_size`],
+    /// [`FdtOptions::max_depth`], and [`FdtOptions::strict_name_length`]) are
+    /// only used during initial parsing and validation; they are not enforced
+    /// on subsequent mutations. To cap growth during mutations, use a
+    /// fixed-capacity [`FdtBuffer`].
+    ///
     /// # Errors
     ///
     /// Returns an [`FdtParseError`] if the data is not a valid device tree
@@ -665,7 +671,8 @@ impl<'a> FdtMut<&'a mut [u8]> {
     /// expansion. Callers with a larger writable buffer that want to use the
     /// remaining space should construct a slice manually (e.g. with
     /// [`core::slice::from_raw_parts_mut`]) and pass it to
-    /// [`FdtMut::with_options`] or [`FdtMut::new`].
+    /// [`FdtMut::with_options`] or [`FdtMut::new`]. `options` are only applied
+    /// during initial parsing and validation.
     ///
     /// # Safety
     ///
