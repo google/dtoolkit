@@ -226,6 +226,33 @@ pub use crate::values::{
 };
 
 /// A device tree.
+///
+/// This trait abstracts over both the zero-copy [`Fdt`](fdt::Fdt) view and the
+/// in-memory `model::DeviceTree` representation, allowing code to inspect trees
+/// generically.
+///
+/// # Examples
+///
+/// ```
+/// use dtoolkit::fdt::Fdt;
+/// # #[cfg(feature = "write")]
+/// use dtoolkit::model::DeviceTree;
+/// use dtoolkit::{Node, Tree};
+///
+/// fn find_leaf_name<'a>(tree: impl Tree<'a>) -> Option<&'a str> {
+///     Some(tree.find_node("/a/b/c")?.name())
+/// }
+///
+/// # let dtb = include_bytes!("../tests/dtb/test_traversal.dtb");
+/// let fdt = Fdt::new(dtb).unwrap();
+/// assert_eq!(find_leaf_name(fdt), Some("c"));
+///
+/// # #[cfg(feature = "write")]
+/// # {
+/// let model = DeviceTree::from_fdt(&fdt);
+/// assert_eq!(find_leaf_name(&model), Some("c"));
+/// # }
+/// ```
 pub trait Tree<'a>: Copy {
     /// The type used for nodes of the device tree.
     type Node: Node<'a>;
@@ -325,6 +352,19 @@ pub trait Node<'a>: Copy {
     fn name(self) -> &'a str;
 
     /// Returns the name of this node without the unit address, if any.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::{Node, Tree};
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_children.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let child = fdt.root().child("child2@42").unwrap();
+    /// assert_eq!(child.name(), "child2@42");
+    /// assert_eq!(child.name_without_address(), "child2");
+    /// ```
     #[must_use]
     fn name_without_address(self) -> &'a str {
         util::name_without_address(self.name())
@@ -335,6 +375,19 @@ pub trait Node<'a>: Copy {
     /// # Performance
     ///
     /// This default implementation iterates through all properties of the node.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::{Node, Property, Tree};
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_props.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let node = fdt.find_node("/test-props").unwrap();
+    /// let prop = node.property("str-prop").unwrap();
+    /// assert_eq!(prop.value_as::<&str>().unwrap(), "hello world");
+    /// ```
     #[must_use]
     fn property(self, name: &str) -> Option<Self::Property> {
         self.properties().find(|property| property.name() == name)
@@ -368,6 +421,20 @@ pub trait Node<'a>: Copy {
     /// For example, searching for `memory` as a child of `/` would match either
     /// `/memory` or `/memory@4000`, while `memory@4000` would match only the
     /// latter.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::{Node, Tree};
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_children.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let root = fdt.root();
+    /// assert_eq!(root.child("child2").unwrap().name(), "child2@42");
+    /// assert_eq!(root.child("child2@42").unwrap().name(), "child2@42");
+    /// assert!(root.child("child2@99").is_none());
+    /// ```
     #[must_use]
     fn child(self, name: &str) -> Option<Self> {
         self.children()
@@ -394,6 +461,25 @@ pub trait Node<'a>: Copy {
 
     /// Returns the `#address-cells` and `#size-cells` properties of this
     /// node's parent node.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::standard::AddressSpaceProperties;
+    /// use dtoolkit::{Node, Tree};
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_props.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let node = fdt.find_node("/standard-props").unwrap();
+    /// assert_eq!(
+    ///     node.parent_address_space(),
+    ///     AddressSpaceProperties {
+    ///         address_cells: 2,
+    ///         size_cells: 2,
+    ///     }
+    /// );
+    /// ```
     #[must_use]
     fn parent_address_space(self) -> AddressSpaceProperties;
 }

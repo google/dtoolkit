@@ -115,6 +115,16 @@ impl DeviceTree {
     }
 
     /// Returns a read-only view of the root node of the device tree.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Node;
+    /// use dtoolkit::model::DeviceTree;
+    ///
+    /// let tree = DeviceTree::new();
+    /// assert_eq!(tree.root().name(), "");
+    /// ```
     #[must_use]
     pub fn root(&self) -> DeviceTreeNodeRef<'_> {
         Tree::root(self)
@@ -122,11 +132,16 @@ impl DeviceTree {
 
     /// Finds a node by its path and returns a read-only view of it.
     ///
+    /// If a name in the given path contains a _unit-address_ (the part after
+    /// the `@` sign) then both the _node-name_ and _unit-address_ must
+    /// match. If it doesn't have a _unit-address_, then nodes with any
+    /// _unit-address_ or none will be allowed.
+    ///
     /// # Performance
     ///
-    /// This method traverses the device tree, but since child lookup is a
-    /// constant-time operation, performance is linear in the number of path
-    /// segments.
+    /// This method traverses the device tree, but since child lookup by full
+    /// name is a constant-time operation, performance is linear in the number
+    /// of path segments.
     ///
     /// # Examples
     ///
@@ -135,9 +150,19 @@ impl DeviceTree {
     /// use dtoolkit::model::{DeviceTree, DeviceTreeNode};
     ///
     /// let mut tree = DeviceTree::new();
-    /// tree.root.add_child(DeviceTreeNode::new("child").unwrap());
-    /// let child = tree.find_node("/child").unwrap();
-    /// assert_eq!(child.name(), "child");
+    /// tree.root.add_child(
+    ///     DeviceTreeNode::builder("soc")
+    ///         .unwrap()
+    ///         .child(DeviceTreeNode::new("serial@1000").unwrap())
+    ///         .build(),
+    /// );
+    ///
+    /// assert_eq!(tree.find_node("/soc/serial").unwrap().name(), "serial@1000");
+    /// assert_eq!(
+    ///     tree.find_node("/soc/serial@1000").unwrap().name(),
+    ///     "serial@1000"
+    /// );
+    /// assert!(tree.find_node("/soc/serial@2000").is_none());
     /// ```
     #[must_use]
     pub fn find_node(&self, path: &str) -> Option<DeviceTreeNodeRef<'_>> {

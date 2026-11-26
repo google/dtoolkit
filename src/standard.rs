@@ -36,6 +36,19 @@ pub trait TreeStandard<'a>: Tree<'a> {
     /// # Errors
     ///
     /// Returns [`StandardError::CpusMissing`] if the CPUs node is missing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Node;
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::standard::TreeStandard;
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_standard.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let cpus = fdt.cpus().unwrap();
+    /// assert_eq!(cpus.cpus().count(), 2);
+    /// ```
     fn cpus(self) -> Result<Cpus<Self::Node>, StandardError> {
         let node = self.find_node("/cpus").ok_or(StandardError::CpusMissing)?;
         Ok(Cpus::new(node))
@@ -48,6 +61,19 @@ pub trait TreeStandard<'a>: Tree<'a> {
     /// # Errors
     ///
     /// Returns [`StandardError::MemoryMissing`] if the memory node is missing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::standard::{NodeStandard, TreeStandard};
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_pretty_print.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let memory = fdt.memory().unwrap();
+    /// let reg = memory.reg().unwrap().unwrap().next().unwrap();
+    /// assert_eq!(reg.address::<u32>().unwrap(), 0x8000_0000);
+    /// ```
     fn memory(self) -> Result<Memory<Self::Node>, StandardError> {
         let node = self
             .find_node("/memory")
@@ -56,6 +82,21 @@ pub trait TreeStandard<'a>: Tree<'a> {
     }
 
     /// Returns the `/reserved-memory/*` nodes, if any.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Node;
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::standard::TreeStandard;
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_pretty_print.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let mut reserved = fdt.reserved_memory().unwrap();
+    /// let first = reserved.next().unwrap();
+    /// assert_eq!(first.name(), "shared");
+    /// assert!(first.reusable());
+    /// ```
     #[must_use]
     fn reserved_memory(
         self,
@@ -68,6 +109,21 @@ pub trait TreeStandard<'a>: Tree<'a> {
     }
 
     /// Returns the `/chosen` node, if it exists.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::standard::TreeStandard;
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_standard.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let chosen = fdt.chosen().unwrap();
+    /// assert_eq!(
+    ///     chosen.bootargs().unwrap(),
+    ///     Some("console=ttyS0 root=/dev/ram0")
+    /// );
+    /// ```
     #[must_use]
     fn chosen(self) -> Option<Chosen<Self::Node>> {
         let node = self.find_node("/chosen")?;
@@ -213,6 +269,22 @@ pub trait NodeStandard<'a>: Node<'a> {
     ///
     /// Returns an error if the size of the value isn't a multiple of the
     /// expected number of address and size cells.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Tree;
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::standard::NodeStandard;
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_props.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let node = fdt.find_node("/standard-props").unwrap();
+    /// let mut regs = node.reg().unwrap().unwrap();
+    /// let first = regs.next().unwrap();
+    /// assert_eq!(first.address::<u64>().unwrap(), 0x1234_5678_0000_3000);
+    /// assert_eq!(first.size::<u64>().unwrap(), 32);
+    /// ```
     fn reg(self) -> Result<Option<impl Iterator<Item = Reg<'a>> + use<'a, Self>>, PropertyError> {
         let parent_address_space = self.parent_address_space();
         let address_cells = parent_address_space.address_cells as usize;
@@ -234,6 +306,25 @@ pub trait NodeStandard<'a>: Node<'a> {
     ///
     /// Returns an error if the size of the value isn't a multiple of the
     /// expected number of cells.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Tree;
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::standard::NodeStandard;
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_props.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let node = fdt.find_node("/standard-props").unwrap();
+    /// let range = node.ranges().unwrap().unwrap().next().unwrap();
+    /// assert_eq!(range.child_bus_address::<u32>().unwrap(), 0x1111_0000);
+    /// assert_eq!(
+    ///     range.parent_bus_address::<u64>().unwrap(),
+    ///     0x2222_0000_3333_0000
+    /// );
+    /// assert_eq!(range.length::<u32>().unwrap(), 0x4444_0000);
+    /// ```
     fn ranges(
         self,
     ) -> Result<Option<impl Iterator<Item = Range<'a>> + use<'a, Self>>, PropertyError> {
@@ -258,6 +349,25 @@ pub trait NodeStandard<'a>: Node<'a> {
     ///
     /// Returns an error if the size of the value isn't a multiple of the
     /// expected number of cells.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Tree;
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::standard::NodeStandard;
+    ///
+    /// # let dtb = include_bytes!("../tests/dtb/test_props.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let node = fdt.find_node("/standard-props").unwrap();
+    /// let dma_range = node.dma_ranges().unwrap().unwrap().next().unwrap();
+    /// assert_eq!(dma_range.child_bus_address::<u32>().unwrap(), 0xaaaa);
+    /// assert_eq!(
+    ///     dma_range.parent_bus_address::<u64>().unwrap(),
+    ///     0xbbbb_0000_cccc
+    /// );
+    /// assert_eq!(dma_range.length::<u32>().unwrap(), 0xdddd);
+    /// ```
     fn dma_ranges(
         self,
     ) -> Result<Option<impl Iterator<Item = Range<'a>> + use<'a, Self>>, PropertyError> {
