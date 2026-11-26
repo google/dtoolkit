@@ -1147,3 +1147,40 @@ fn child_iter_is_fused() {
     assert_fused(fdt.root().children(), 2);
     assert_fused(fdt.find_node("/child2").unwrap().children(), 0);
 }
+#[test]
+fn fdt_property_and_event_eq_hash() {
+    use std::collections::HashSet;
+
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let fdt1 = Fdt::new(dtb).unwrap();
+    let fdt2 = Fdt::new(dtb).unwrap();
+
+    let prop1 = fdt1
+        .find_node("/test-props")
+        .unwrap()
+        .property("str-prop")
+        .unwrap();
+    let prop2 = fdt2
+        .find_node("/test-props")
+        .unwrap()
+        .property("str-prop")
+        .unwrap();
+    let other_prop = fdt1
+        .find_node("/test-props")
+        .unwrap()
+        .property("u32-prop")
+        .unwrap();
+
+    assert_eq!(prop1, prop2);
+    assert_ne!(prop1, other_prop);
+
+    let mut prop_set = HashSet::new();
+    assert!(prop_set.insert(prop1));
+    assert!(!prop_set.insert(prop2));
+    assert!(prop_set.insert(other_prop));
+
+    let mut event_set = HashSet::new();
+    assert!(event_set.insert(FdtEvent::Property(prop1)));
+    assert!(!event_set.insert(FdtEvent::Property(prop2)));
+    assert!(event_set.insert(FdtEvent::Property(other_prop)));
+}

@@ -17,7 +17,7 @@ use crate::Property;
 use crate::util::write_indent;
 
 /// A property of a device tree node.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FdtProperty<'a> {
     pub(crate) name: &'a str,
     pub(crate) value: &'a [u8],

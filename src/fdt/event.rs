@@ -18,7 +18,7 @@ use super::{Fdt, FdtNode, FdtProperty};
 /// node starts with [`FdtEvent::BeginNode`], followed by its properties, then
 /// by its children (each with its own events), and ends with
 /// [`FdtEvent::EndNode`]. `FDT_NOP` tokens are skipped.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FdtEvent<'a> {
     /// The start of a node (an `FDT_BEGIN_NODE` token).
     BeginNode {
