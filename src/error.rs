@@ -55,6 +55,12 @@ impl FdtParseError {
     pub(crate) fn new(kind: FdtErrorKind, offset: usize) -> Self {
         Self { offset, kind }
     }
+
+    /// Returns the byte offset in the FDT blob where the error occurred.
+    #[must_use]
+    pub const fn offset(&self) -> usize {
+        self.offset
+    }
 }
 
 /// The kind of an error that can occur when parsing a device tree.
@@ -232,4 +238,15 @@ pub enum OverlayError {
     /// A buffer or slice contains malformed data.
     #[error("malformed overlay data: {0}")]
     MalformedData(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_error_offset() {
+        let err = FdtParseError::new(FdtErrorKind::InvalidOffset, 42);
+        assert_eq!(err.offset(), 42);
+    }
 }

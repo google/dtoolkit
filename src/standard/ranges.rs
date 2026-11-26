@@ -13,7 +13,7 @@ use crate::Cells;
 use crate::error::StandardError;
 
 /// One of the values of a `ranges` property.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Range<'a> {
     /// The address in address space of the child bus.
     pub child_bus_address: Cells<'a>,
@@ -101,6 +101,8 @@ mod tests {
             parent_bus_address: Cells(&parent_bus_address),
             length: Cells(&length),
         };
+        let copied = range;
+        assert_eq!(range, copied);
         assert_eq!(
             range.to_string(),
             "0x0000000000004000 0xe0000000 0x00100000"
