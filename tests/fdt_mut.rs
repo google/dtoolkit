@@ -1701,6 +1701,107 @@ fn make_dtb_with_gap(dtb: &[u8], gap: usize, buf_len: usize) -> Vec<u8> {
     out
 }
 
+#[test]
+fn expand_to_capacity_zeroes_trailing_slack() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+
+    let mut raw = [0xaau8; TEST_BUF_LEN];
+    raw[..dtb.len()].copy_from_slice(dtb);
+    let mut fdt = FdtMut::new(raw.as_mut_slice()).unwrap();
+    assert_eq!(fdt.as_read_only().data().len(), dtb.len());
+
+    fdt.expand_to_capacity();
+    assert_eq!(fdt.as_read_only().data().len(), TEST_BUF_LEN);
+    assert!(
+        fdt.as_read_only().data()[dtb.len()..]
+            .iter()
+            .all(|&b| b == 0)
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn expand_to_capacity_allows_mutation_then_compact() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+
+    let mut raw = [0u8; TEST_BUF_LEN];
+    raw[..dtb.len()].copy_from_slice(dtb);
+    let mut fdt = FdtMut::new(raw.as_mut_slice()).unwrap();
+    fdt.expand_to_capacity();
+
+    // subsequent mutations consume the expanded slack without error
+    fdt.find_node_mut("/test-props")
+        .unwrap()
+        .add_property("expanded-prop", "fits-in-capacity")
+        .unwrap();
+    assert_eq!(fdt.as_read_only().data().len(), TEST_BUF_LEN);
+
+    fdt.compact();
+    assert!(fdt.as_read_only().data().len() < TEST_BUF_LEN);
+    assert_eq!(
+        fdt.as_read_only()
+            .find_node("/test-props")
+            .unwrap()
+            .property("expanded-prop")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "fits-in-capacity"
+    );
+}
+
+#[test]
+fn expand_to_capacity_containers() {
+    const CAP: usize = 1024;
+    #[cfg(feature = "alloc")]
+    const VEC_CAP: usize = 2048;
+
+    let dtb = include_bytes!("dtb/test_props.dtb");
+
+    let mut arr = [0u8; CAP];
+    arr[..dtb.len()].copy_from_slice(dtb);
+    let mut fdt = FdtMut::new(arr).unwrap();
+    fdt.expand_to_capacity();
+    assert_eq!(fdt.as_read_only().data().len(), CAP);
+    fdt.compact();
+    assert_eq!(fdt.as_read_only().data().len(), dtb.len());
+
+    #[cfg(feature = "alloc")]
+    {
+        let mut vec = Vec::with_capacity(VEC_CAP);
+        vec.extend_from_slice(dtb);
+        let orig_ptr = vec.as_ptr();
+        let orig_cap = vec.capacity();
+        let mut fdt = FdtMut::new(vec).unwrap();
+        fdt.expand_to_capacity();
+        assert_eq!(fdt.as_read_only().data().len(), orig_cap);
+        assert_eq!(fdt.as_read_only().data().as_ptr(), orig_ptr);
+        fdt.compact();
+        assert_eq!(fdt.as_read_only().data().len(), dtb.len());
+    }
+
+    #[cfg(feature = "arrayvec07")]
+    {
+        let mut av = arrayvec::ArrayVec::<u8, CAP>::new();
+        av.try_extend_from_slice(dtb).unwrap();
+        let mut fdt = FdtMut::new(av).unwrap();
+        fdt.expand_to_capacity();
+        assert_eq!(fdt.as_read_only().data().len(), CAP);
+        fdt.compact();
+        assert_eq!(fdt.as_read_only().data().len(), dtb.len());
+    }
+
+    #[cfg(feature = "heapless09")]
+    {
+        let hv = heapless::Vec::<u8, CAP>::from_slice(dtb).unwrap();
+        let mut fdt = FdtMut::new(hv).unwrap();
+        fdt.expand_to_capacity();
+        assert_eq!(fdt.as_read_only().data().len(), CAP);
+        fdt.compact();
+        assert_eq!(fdt.as_read_only().data().len(), dtb.len());
+    }
+}
+
 #[repr(C)]
 struct RawHeaderLayout {
     magic: u32,

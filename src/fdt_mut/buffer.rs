@@ -30,6 +30,15 @@ pub trait FdtBuffer {
     /// are reflected in subsequent calls to [`data`](Self::data).
     fn data_mut(&mut self) -> &mut [u8];
 
+    /// Returns the number of bytes the buffer can hold without reallocating.
+    ///
+    /// [`try_resize`](Self::try_resize) must not fail for lengths up to
+    /// `capacity()` (within `u32::MAX` for header-backed buffers). The default
+    /// implementation returns `self.data().len()`.
+    fn capacity(&self) -> usize {
+        self.data().len()
+    }
+
     /// Attempts to resize the buffer to `new_len`.
     ///
     /// If `new_len` is greater than the current length, the buffer is grown and
@@ -60,6 +69,10 @@ impl<B: FdtBuffer + ?Sized> FdtBuffer for &mut B {
         (**self).data_mut()
     }
 
+    fn capacity(&self) -> usize {
+        (**self).capacity()
+    }
+
     fn try_resize(&mut self, new_len: usize) -> Result<(), BufferError> {
         (**self).try_resize(new_len)
     }
@@ -87,6 +100,10 @@ impl FdtBuffer for [u8] {
     fn data_mut(&mut self) -> &mut [u8] {
         let len = fdt_slice_active_len(self);
         &mut self[..len]
+    }
+
+    fn capacity(&self) -> usize {
+        self.len()
     }
 
     fn try_resize(&mut self, new_len: usize) -> Result<(), BufferError> {
@@ -135,6 +152,10 @@ impl<const N: usize> FdtBuffer for [u8; N] {
         self.as_mut_slice().data_mut()
     }
 
+    fn capacity(&self) -> usize {
+        N
+    }
+
     fn try_resize(&mut self, new_len: usize) -> Result<(), BufferError> {
         self.as_mut_slice().try_resize(new_len)
     }
@@ -148,6 +169,10 @@ impl FdtBuffer for Vec<u8> {
 
     fn data_mut(&mut self) -> &mut [u8] {
         self
+    }
+
+    fn capacity(&self) -> usize {
+        Self::capacity(self)
     }
 
     fn try_resize(&mut self, new_len: usize) -> Result<(), BufferError> {
@@ -168,6 +193,10 @@ impl<const N: usize> FdtBuffer for ArrayVec<u8, N> {
 
     fn data_mut(&mut self) -> &mut [u8] {
         self
+    }
+
+    fn capacity(&self) -> usize {
+        N
     }
 
     fn try_resize(&mut self, new_len: usize) -> Result<(), BufferError> {
@@ -195,6 +224,10 @@ impl<const N: usize> FdtBuffer for HeaplessVec<u8, N> {
 
     fn data_mut(&mut self) -> &mut [u8] {
         self
+    }
+
+    fn capacity(&self) -> usize {
+        N
     }
 
     fn try_resize(&mut self, new_len: usize) -> Result<(), BufferError> {

@@ -524,6 +524,42 @@ impl<B: FdtBuffer> FdtMut<B> {
             .expect("shrinking is infallible");
     }
 
+    /// Expands `totalsize` and the active buffer length to the full spare
+    /// capacity of the underlying [`FdtBuffer`] (capped at `u32::MAX`),
+    /// zero-initializing any newly exposed trailing bytes.
+    ///
+    /// This is useful when handing the blob to external consumers such as C
+    /// `libfdt` that treat `totalsize` as the maximum writable size of the
+    /// buffer. Subsequent mutations through `FdtMut` reuse this trailing slack
+    /// without growing further, and [`Self::compact`] strips it back down.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `FdtMut` was constructed using [`Self::new_unchecked`] with an
+    /// invalid FDT blob or if the [`FdtBuffer`] implementation violates
+    /// [`FdtBuffer::capacity`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtMut};
+    ///
+    /// let mut buf = [0u8; EMPTY_FDT_SIZE + 128];
+    /// let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+    /// assert_eq!(fdt.as_read_only().data().len(), EMPTY_FDT_SIZE);
+    ///
+    /// fdt.expand_to_capacity();
+    /// assert_eq!(fdt.as_read_only().data().len(), EMPTY_FDT_SIZE + 128);
+    ///
+    /// fdt.compact();
+    /// assert_eq!(fdt.as_read_only().data().len(), EMPTY_FDT_SIZE);
+    /// ```
+    pub fn expand_to_capacity(&mut self) {
+        let target = self.data.capacity().min(u32::MAX as usize);
+        self.ensure_totalsize(target as u64)
+            .expect("expanding within capacity is infallible");
+    }
+
     fn copy_compacted_run(&mut self, run_start: usize, run_end: usize, write_offset: &mut usize) {
         let run_len = run_end - run_start;
         if run_len > 0 {
