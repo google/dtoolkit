@@ -111,6 +111,7 @@ jobs:
         run: |
           cargo clippy --no-deps --all-features --all-targets
           cargo clippy --manifest-path fuzz/Cargo.toml --no-deps --all-targets
+          cargo clippy --manifest-path benchmarks/Cargo.toml --no-deps --all-targets
         env:
           CARGO_BUILD_WARNINGS: deny
 
@@ -137,6 +138,7 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
+          cargo fmt --manifest-path benchmarks/Cargo.toml -- --check
 
   minimal-versions:
     if: github.event_name == 'push' || github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name != github.repository
