@@ -7,3 +7,10 @@ publish = false
 
 [dependencies]
 dtoolkit = { path = "..", features = ["write"] }
+
+[dev-dependencies]
+divan = "0.1"
+
+[[bench]]
+name = "dtoolkit"
+harness = false
