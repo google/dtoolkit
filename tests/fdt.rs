@@ -837,6 +837,50 @@ fn events_panic_on_property_before_root() {
 }
 
 #[test]
+fn property_after_child_node_is_rejected() {
+    let dtb = build_dtb_with_property_after_child_node();
+
+    assert_eq!(
+        Fdt::new(&dtb).unwrap_err().kind,
+        FdtErrorKind::BadToken(FDT_PROP)
+    );
+}
+
+#[test]
+fn property_after_child_node_with_invalid_length_returns_bad_token() {
+    let mut s = Vec::new();
+    push_begin_node(&mut s, "");
+    push_begin_node(&mut s, "child");
+    for tok in [FDT_END_NODE, FDT_PROP, u32::MAX, 0, FDT_END_NODE, FDT_END] {
+        push_token(&mut s, tok);
+    }
+    let dtb = build_dtb(&s, b"prop\0");
+
+    assert_eq!(
+        Fdt::new(&dtb).unwrap_err().kind,
+        FdtErrorKind::BadToken(FDT_PROP)
+    );
+}
+
+#[test]
+#[should_panic(expected = "Fdt should be valid")]
+fn events_panic_on_property_after_child_node() {
+    let dtb = build_dtb_with_property_after_child_node();
+    for _ in Fdt::new_unchecked(&dtb).events() {}
+}
+
+fn build_dtb_with_property_after_child_node() -> Vec<u8> {
+    let mut s = Vec::new();
+    push_begin_node(&mut s, "");
+    push_begin_node(&mut s, "child");
+    push_token(&mut s, FDT_END_NODE);
+    push_prop(&mut s, 0, &1u32.to_be_bytes());
+    push_token(&mut s, FDT_END_NODE);
+    push_token(&mut s, FDT_END);
+    build_dtb(&s, b"prop\0")
+}
+
+#[test]
 fn events_on_traversal_dtb() {
     let dtb = include_bytes!("dtb/test_traversal.dtb");
     let fdt = Fdt::new(dtb).unwrap();

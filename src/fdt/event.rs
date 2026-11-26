@@ -68,6 +68,9 @@ enum InnerEventIter<'a> {
         /// The number of nodes that have started and not yet ended. It is zero
         /// only before the first node starts.
         depth: usize,
+        /// Whether an `FDT_PROP` token is allowed at the current position
+        /// (after `FDT_BEGIN_NODE` and before any child).
+        props_allowed: bool,
     },
     /// The node the iterator started at has ended.
     Stopped,
@@ -80,6 +83,7 @@ impl<'a> FdtEventIter<'a> {
                 fdt: node.fdt,
                 offset: node.offset,
                 depth: 0,
+                props_allowed: false,
             },
         }
     }
@@ -89,7 +93,13 @@ impl<'a> Iterator for FdtEventIter<'a> {
     type Item = FdtEvent<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let InnerEventIter::Running { fdt, offset, depth } = &mut self.inner else {
+        let InnerEventIter::Running {
+            fdt,
+            offset,
+            depth,
+            props_allowed,
+        } = &mut self.inner
+        else {
             return None;
         };
         let fdt = *fdt;
@@ -104,6 +114,7 @@ impl<'a> Iterator for FdtEventIter<'a> {
                         .expect("Fdt should be valid");
                     let node_depth = *depth;
                     *depth += 1;
+                    *props_allowed = true;
                     // Skip the name and its NUL terminator.
                     *offset = Fdt::align_tag_offset(name_offset + name.len() + 1);
                     return Some(FdtEvent::BeginNode {
@@ -113,9 +124,9 @@ impl<'a> Iterator for FdtEventIter<'a> {
                     });
                 }
                 FdtToken::Prop => {
-                    // A property outside a node only happens on an unchecked
-                    // FDT.
-                    assert!(*depth > 0, "Fdt should be valid");
+                    // A property outside a node or after a child node only
+                    // happens on an unchecked FDT.
+                    assert!(*props_allowed, "Fdt should be valid");
                     let parsed = InnerPropIter::parse_property(fdt, *offset);
                     *offset = Fdt::align_tag_offset(parsed.value_offset + parsed.len);
                     return Some(FdtEvent::Property(FdtProperty {
@@ -126,6 +137,7 @@ impl<'a> Iterator for FdtEventIter<'a> {
                 FdtToken::EndNode => {
                     // An end before a start only happens on an unchecked FDT.
                     *depth = depth.checked_sub(1).expect("Fdt should be valid");
+                    *props_allowed = false;
                     let node_depth = *depth;
                     if node_depth == 0 {
                         self.inner = InnerEventIter::Stopped;
