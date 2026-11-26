@@ -97,6 +97,14 @@ pub struct FdtMut<B> {
     pub(crate) data: B,
 }
 
+impl<B> FdtMut<B> {
+    /// Consumes the `FdtMut`, returning the underlying buffer.
+    #[must_use]
+    pub fn into_inner(self) -> B {
+        self.data
+    }
+}
+
 impl<B: FdtBuffer> FdtMut<B> {
     /// Initializes an empty device tree (containing only the root node `/`) in
     /// `data`.

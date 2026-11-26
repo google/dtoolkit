@@ -1816,6 +1816,74 @@ struct RawHeaderLayout {
     size_dt_struct: u32,
 }
 
+#[test]
+fn into_inner_returns_full_slice() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut buf = [0u8; TEST_BUF_LEN];
+    buf[..dtb.len()].copy_from_slice(dtb);
+
+    let mut fdt_mut = FdtMut::new(buf.as_mut_slice()).unwrap();
+    fdt_mut
+        .find_node_mut("/test-props")
+        .unwrap()
+        .property_mut("str-prop")
+        .unwrap()
+        .set_value("updated")
+        .unwrap();
+
+    let active_len = fdt_mut.as_read_only().data().len();
+    let full_slice = fdt_mut.into_inner();
+    assert_eq!(full_slice.len(), TEST_BUF_LEN);
+
+    let fdt = Fdt::new(&full_slice[..active_len]).unwrap();
+    assert_eq!(
+        fdt.find_node("/test-props")
+            .unwrap()
+            .property("str-prop")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "updated"
+    );
+}
+
+#[test]
+fn into_inner_returns_full_array() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut buf = [0u8; TEST_BUF_LEN];
+    buf[..dtb.len()].copy_from_slice(dtb);
+
+    let owned = FdtMut::new(buf).unwrap().into_inner();
+    assert_eq!(owned.len(), TEST_BUF_LEN);
+    assert_eq!(&owned[..dtb.len()], dtb);
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+fn into_inner_vec() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut fdt_mut = FdtMut::new(dtb.to_vec()).unwrap();
+    fdt_mut
+        .find_node_mut("/test-props")
+        .unwrap()
+        .property_mut("str-prop")
+        .unwrap()
+        .set_value("updated")
+        .unwrap();
+
+    let vec = fdt_mut.into_inner();
+    let fdt = Fdt::new(&vec).unwrap();
+    assert_eq!(
+        fdt.find_node("/test-props")
+            .unwrap()
+            .property("str-prop")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "updated"
+    );
+}
+
 #[derive(Clone, Copy)]
 enum HeaderField {
     Totalsize,
