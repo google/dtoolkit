@@ -672,8 +672,7 @@ impl<'a> Fdt<'a> {
                                 node.name_offset(),
                             ));
                         }
-                    } else if name.is_empty()
-                        || !crate::validate::is_valid_node_name(name, options.strict_name_length)
+                    } else if !crate::validate::is_valid_node_name(name, options.strict_name_length)
                     {
                         return Err(FdtParseError::new(
                             FdtErrorKind::InvalidNodeName,

@@ -27,11 +27,6 @@ const fn is_valid_property_char(c: char) -> bool {
 ///
 /// Returns `true` if valid, `false` otherwise.
 pub(crate) fn is_valid_node_name(name: &str, strict_length: bool) -> bool {
-    // The root node is a special case with an empty name.
-    if name.is_empty() {
-        return true;
-    }
-
     let mut parts = name.split('@');
     let node_name = parts.next().unwrap_or("");
     let unit_address = parts.next();
@@ -82,7 +77,6 @@ mod tests {
 
     #[test]
     fn valid_node_names() {
-        assert!(is_valid_node_name("", true));
         assert!(is_valid_node_name("cpu", true));
         assert!(is_valid_node_name("cpu@0", true));
         assert!(is_valid_node_name("memory@10000000", true));
@@ -96,6 +90,7 @@ mod tests {
 
     #[test]
     fn invalid_node_names() {
+        assert!(!is_valid_node_name("", false)); // empty
         assert!(!is_valid_node_name("cpu@0@1", false)); // Too many '@'
         assert!(!is_valid_node_name("cpu@", false)); // Empty unit address
         assert!(!is_valid_node_name("@0", false)); // Empty node name

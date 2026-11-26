@@ -225,7 +225,7 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// assert!(parent.child("new-child").is_some());
     /// ```
     pub fn add_child(&mut self, name: &str) -> Result<FdtNodeMut<'_, B>, FdtMutError> {
-        if name.is_empty() || !crate::validate::is_valid_node_name(name, false) {
+        if !crate::validate::is_valid_node_name(name, false) {
             return Err(FdtMutError::InvalidNodeName);
         }
         if self.child(name).is_some() {

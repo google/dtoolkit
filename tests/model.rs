@@ -366,3 +366,11 @@ fn display_formats_tree_deeper_than_default_max_depth() {
     let dts = format!("{tree}");
     assert!(dts.starts_with("/dts-v1/;\n"));
 }
+
+#[test]
+fn empty_node_name_rejected() {
+    assert_eq!(
+        DeviceTreeNode::new(""),
+        Err(dtoolkit::error::ModelError::InvalidNodeName(String::new()))
+    );
+}
