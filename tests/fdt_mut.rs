@@ -19,6 +19,8 @@ use zerocopy::FromBytes;
 mod common;
 
 use common::{FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, build_dtb, push_token};
+#[cfg(feature = "alloc")]
+use common::{FDT_NOP, FDT_TAGSIZE, push_begin_node, push_prop};
 
 fn dtb_in_array<const N: usize>(dtb: &[u8]) -> [u8; N] {
     let mut buf = [0u8; N];
@@ -518,6 +520,177 @@ fn iter_invalidation() {
     // ensure this doesn't panic after mutating the property
     let prop = props.next().unwrap();
     let _ = prop.name();
+}
+
+#[test]
+fn properties_mut_shrink_and_grow_into_nops() {
+    // exact-sized slice: shrinking then growing back into trailing NOPs must
+    // succeed without shifting
+    let mut buf = include_bytes!("dtb/test_props.dtb").to_vec();
+    let mut seen = Vec::new();
+    {
+        let mut fdt = FdtMut::new(&mut buf[..]).unwrap();
+        let mut node = fdt.find_node_mut("/test-props").unwrap();
+        let mut props = node.properties_mut();
+        while let Some(mut prop) = props.next() {
+            seen.push(prop.name().to_owned());
+            if prop.name() == "str-prop" {
+                prop.set_value("a").unwrap();
+                prop.set_value("hello").unwrap();
+            }
+        }
+    }
+    let ro = Fdt::new(&buf).unwrap();
+    let node = ro.find_node("/test-props").unwrap();
+    assert_eq!(
+        seen,
+        node.properties().map(Property::name).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        node.property("str-prop")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "hello"
+    );
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+fn properties_mut_grow_shifts_buffer() {
+    let orig = include_bytes!("dtb/test_props.dtb");
+    let mut fdt = FdtMut::new(orig.to_vec()).unwrap();
+    let mut seen = Vec::new();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+    let mut props = node.properties_mut();
+    while let Some(mut prop) = props.next() {
+        seen.push(prop.name().to_owned());
+        if prop.name() == "u32-prop" {
+            prop.set_value([1u32, 2, 3, 4, 5, 6]).unwrap();
+        } else if prop.name() == "str-prop" {
+            prop.set_value("a").unwrap();
+        }
+    }
+
+    assert!(fdt.as_read_only().data().len() > orig.len());
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    let node = ro.find_node("/test-props").unwrap();
+    assert_eq!(
+        seen,
+        node.properties().map(Property::name).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        node.property("u32-prop")
+            .unwrap()
+            .value_as::<Vec<u32>>()
+            .unwrap(),
+        [1, 2, 3, 4, 5, 6]
+    );
+    assert_eq!(
+        node.property("str-prop")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "a"
+    );
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+fn children_mut_grandchild_removal() {
+    let mut fdt = FdtMut::new(include_bytes!("dtb/test_traversal.dtb").to_vec()).unwrap();
+    let mut seen = Vec::new();
+    let mut root = fdt.root_mut();
+    let mut children = root.children_mut();
+    while let Some(mut child) = children.next() {
+        seen.push(child.name().to_owned());
+        if child.name() == "a" {
+            assert!(child.remove_child("b"));
+            child.add_property("added", 42u32).unwrap();
+        }
+    }
+    assert_eq!(seen, ["a", "d"]);
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert!(ro.find_node("/a/b").is_none());
+    assert_eq!(
+        ro.find_node("/a")
+            .unwrap()
+            .property("added")
+            .unwrap()
+            .value_as::<u32>()
+            .unwrap(),
+        42
+    );
+    assert!(ro.find_node("/d").is_some());
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+fn compact_strips_interior_nops() {
+    let mut s = Vec::new();
+    push_begin_node(&mut s, "");
+    push_token(&mut s, FDT_NOP);
+    push_prop(&mut s, 0, &42u32.to_be_bytes());
+    push_token(&mut s, FDT_NOP);
+    push_begin_node(&mut s, "c");
+    for tok in [FDT_END_NODE, FDT_NOP, FDT_END_NODE, FDT_END] {
+        push_token(&mut s, tok);
+    }
+    let dtb = build_dtb(&s, b"p\0");
+    let orig = dtb.len();
+    let mut fdt = FdtMut::new(dtb).unwrap();
+    fdt.compact();
+    assert_eq!(fdt.as_read_only().data().len(), orig - 3 * FDT_TAGSIZE);
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(
+        ro.root().property("p").unwrap().value_as::<u32>().unwrap(),
+        42
+    );
+    assert!(ro.find_node("/c").is_some());
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+fn compact_strips_leading_and_trailing_nops() {
+    let mut s = Vec::new();
+    for tok in [FDT_NOP, FDT_NOP] {
+        push_token(&mut s, tok);
+    }
+    push_begin_node(&mut s, "");
+    push_token(&mut s, FDT_NOP);
+    push_begin_node(&mut s, "c");
+    for tok in [FDT_END_NODE, FDT_END_NODE, FDT_NOP, FDT_NOP, FDT_END] {
+        push_token(&mut s, tok);
+    }
+    let dtb = build_dtb(&s, &[]);
+    let orig = dtb.len();
+    let mut fdt = FdtMut::new_unchecked(dtb);
+    fdt.compact();
+    assert_eq!(fdt.as_read_only().data().len(), orig - 5 * FDT_TAGSIZE);
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(ro.root().offset(), 0);
+    assert!(ro.find_node("/c").is_some());
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+fn compact_unchecked_without_fdt_end() {
+    // must stop at size_dt_struct and not read into the following strings block
+    for (tail, nops) in [
+        (&[FDT_END_NODE][..], 0),
+        (&[FDT_NOP, FDT_END_NODE, FDT_NOP][..], 2),
+    ] {
+        let mut s = Vec::new();
+        push_begin_node(&mut s, "");
+        for &tok in tail {
+            push_token(&mut s, tok);
+        }
+        let dtb = build_dtb(&s, b"trailing\0");
+        let orig = dtb.len();
+        let mut fdt = FdtMut::new_unchecked(dtb);
+        fdt.compact();
+        assert_eq!(fdt.as_read_only().data().len(), orig - nops * FDT_TAGSIZE);
+    }
 }
 
 #[test]

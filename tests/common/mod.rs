@@ -16,6 +16,7 @@ pub(crate) const FDT_END_NODE: u32 = 0x2;
 pub(crate) const FDT_PROP: u32 = 0x3;
 pub(crate) const FDT_NOP: u32 = 0x4;
 pub(crate) const FDT_END: u32 = 0x9;
+pub(crate) const FDT_TAGSIZE: usize = size_of::<u32>();
 
 /// Builds a version 17 FDT blob from a structure block and a strings block.
 pub(crate) fn build_dtb(structure: &[u8], strings: &[u8]) -> Vec<u8> {
@@ -62,7 +63,7 @@ pub(crate) fn push_begin_node(structure: &mut Vec<u8>, name: &str) {
     push_token(structure, FDT_BEGIN_NODE);
     structure.extend_from_slice(name.as_bytes());
     structure.push(0);
-    structure.resize(structure.len().next_multiple_of(4), 0);
+    structure.resize(structure.len().next_multiple_of(FDT_TAGSIZE), 0);
 }
 
 /// Appends an `FDT_PROP` token, its header, and the padded property value.
@@ -76,7 +77,7 @@ pub(crate) fn push_prop(structure: &mut Vec<u8>, name_offset: u32, value: &[u8])
     );
     push_token(structure, name_offset);
     structure.extend_from_slice(value);
-    structure.resize(structure.len().next_multiple_of(4), 0);
+    structure.resize(structure.len().next_multiple_of(FDT_TAGSIZE), 0);
 }
 
 /// Builds a DTB with `depth` nested nodes named `a` below the root.
