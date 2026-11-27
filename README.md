@@ -14,6 +14,8 @@ firmware, OS kernels, VMMs, or anywhere you'd rather not link `libfdt`.
 What's included:
 
 - Parsing, editing, and creating DTBs in place without memory allocation.
+- A sequential writer (`FdtWriter`) for building DTBs from scratch without
+  memory allocation.
 - Full up-front validation with configurable limits for untrusted inputs.
 - Typed helpers for standard device tree nodes and properties.
 - An optional in-memory tree representation for heavier edits and DTB
@@ -38,6 +40,7 @@ goal is to offer options to choose the desired behavior.
 | --- | --- | --- | --- |
 | `Fdt` | default | No | Zero-copy read-only parsing and traversal |
 | `FdtMut` | default | No | In-place editing and creating DTBs in a buffer |
+| `FdtWriter` | default | No | Sequential single-pass DTB builder |
 | `DeviceTree` | `write` | Yes | Owned in-memory tree for heavy edits and overlays |
 
 ## Getting Started

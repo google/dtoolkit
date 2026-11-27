@@ -11,6 +11,8 @@
 //! This library provides:
 //!
 //! - Parsing, editing, and creating DTBs in place without memory allocation.
+//! - A sequential writer ([`FdtWriter`](writer::FdtWriter)) for building DTBs
+//!   from scratch without memory allocation.
 //! - Full up-front validation with configurable limits for untrusted inputs.
 //! - Typed helpers for standard device tree nodes and properties.
 //! - An optional in-memory tree representation for heavier edits and DTB
@@ -48,6 +50,12 @@
 //! [`Fdt::events`](fdt::Fdt::events) for a single-pass traversal). If you need
 //! to perform lookups often, and you can spare extra memory, it might be
 //! beneficial to convert from [`Fdt`](fdt::Fdt) to `DeviceTree` first.
+//!
+//! ## Sequential Writer API
+//!
+//! The [`writer`] module provides [`FdtWriter`](writer::FdtWriter) for building
+//! FDT blobs in a single forward pass without memory allocation or intermediate
+//! shifts, backed by any [`FdtBuffer`](fdt_mut::FdtBuffer).
 //!
 //! ## Intermediate Representation API
 //!
@@ -214,6 +222,7 @@ pub mod standard;
 mod util;
 mod validate;
 mod values;
+pub mod writer;
 use core::fmt::{self, Display, Formatter};
 use core::ops::{BitOr, Shl};
 

@@ -194,6 +194,43 @@ pub enum FdtMutError {
     DuplicateNode,
 }
 
+/// An error that can occur when sequentially building a device tree with
+/// [`FdtWriter`](crate::writer::FdtWriter).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum FdtWriterError {
+    /// Buffer resize failed.
+    #[error("buffer resize failed: {0}")]
+    Resize(#[from] BufferError),
+    /// A memory reservation was added after the root node was started.
+    #[error("memory reservations must be added before starting the root node")]
+    MemoryReservationAfterRoot,
+    /// The node name is invalid (or non-empty for the root node).
+    #[error("invalid node name")]
+    InvalidNodeName,
+    /// The property name is invalid.
+    #[error("invalid property name")]
+    InvalidPropertyName,
+    /// A property was written after a child node in the same parent node.
+    #[error("properties must be written before child nodes")]
+    PropertyAfterChild,
+    /// An operation required an open node, but none was open.
+    #[error("no node is currently open")]
+    NoOpenNode,
+    /// A node was opened after the root node was already closed.
+    #[error("cannot open a node after the root node has been closed")]
+    RootAlreadyClosed,
+    /// `finish` was called before the root node was started.
+    #[error("cannot finish an empty device tree without a root node")]
+    EmptyTree,
+    /// `finish` was called while one or more nodes were still open.
+    #[error("cannot finish device tree with unclosed nodes")]
+    UnclosedNode,
+    /// Node nesting depth exceeded the configured limit.
+    #[error("FDT nesting depth exceeds maximum allowed")]
+    MaxDepthExceeded,
+}
+
 /// An error that can occur when inspecting or applying a device tree overlay.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Error)]
 #[cfg(feature = "overlay")]
