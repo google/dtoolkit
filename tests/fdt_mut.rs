@@ -1802,6 +1802,61 @@ fn expand_to_capacity_containers() {
     }
 }
 
+#[test]
+fn property_resize_preserves_prefix_and_zeroes_tail() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut raw = [0u8; TEST_BUF_LEN];
+    raw[..dtb.len()].copy_from_slice(dtb);
+
+    let mut fdt = FdtMut::new(raw.as_mut_slice()).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+    let mut prop = node.property_mut("str-prop").unwrap();
+    assert_eq!(prop.value(), b"hello world\0");
+
+    // shrink preserves prefix and replaces freed slots with NOPs
+    let shrunk = prop.resize(5).unwrap();
+    assert_eq!(shrunk, b"hello");
+
+    // grow back into freed NOPs preserves prefix and zero-initializes tail
+    let regrown = prop.resize(10).unwrap();
+    assert_eq!(regrown, b"hello\0\0\0\0\0");
+    regrown[5..].copy_from_slice(b"1234\0");
+
+    // grow beyond NOPs shifts buffer while preserving prefix and zeroing tail
+    let expanded = prop.resize(20).unwrap();
+    assert_eq!(&expanded[..10], b"hello1234\0");
+    assert_eq!(&expanded[10..], &[0u8; 10]);
+
+    // shrink to zero length
+    let empty = prop.resize(0).unwrap();
+    assert_eq!(empty, []);
+
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+    assert_eq!(
+        fdt.as_read_only()
+            .find_node("/test-props")
+            .unwrap()
+            .property("str-prop")
+            .unwrap()
+            .value(),
+        &[]
+    );
+}
+
+#[test]
+fn property_resize_out_of_space_leaves_blob_unchanged() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut tight = dtb.to_vec();
+    let mut fdt = FdtMut::new(tight.as_mut_slice()).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+    let mut prop = node.property_mut("str-prop").unwrap();
+    assert!(matches!(
+        prop.resize(256).unwrap_err(),
+        FdtMutError::Resize(BufferError::OutOfSpace { .. })
+    ));
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
 #[repr(C)]
 struct RawHeaderLayout {
     magic: u32,

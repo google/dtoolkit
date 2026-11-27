@@ -68,8 +68,72 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
     /// ```
     pub fn set_value<T: ToPropertyValue>(&mut self, new_value: T) -> Result<(), FdtMutError> {
         let new_len = new_value.property_value_len();
+        let (_, value_offset, new_padded) = self.resize_raw(new_len)?;
+        self.data
+            .write_property_value_with_padding(&new_value, new_len, new_padded, value_offset);
+        Ok(())
+    }
+
+    /// Resizes the property value in place to `new_len` bytes and returns a
+    /// mutable slice over the value bytes.
+    ///
+    /// Existing bytes in `0..old_len.min(new_len)` are preserved. When growing,
+    /// the newly added bytes in `old_len..new_len` (and any trailing alignment
+    /// padding) are zero-initialized. When shrinking, any freed 4-byte slots
+    /// are overwritten with `FDT_NOP` tags and trailing alignment padding is
+    /// zeroed.
+    ///
+    /// Leaves the FDT unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::Resize`] if growing the buffer is required and
+    /// fails, or if `new_len` or the resulting FDT size exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using
+    /// [`FdtMut::new_unchecked`] or [`FdtMut::from_raw_unchecked`] and the FDT
+    /// is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtMut};
+    /// use dtoolkit::{Node, Property};
+    ///
+    /// let mut buf = [0u8; EMPTY_FDT_SIZE + 128];
+    /// let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// let mut prop = root.add_property("bootargs", "console=ttyS0").unwrap();
+    /// // Extend in place while preserving the existing prefix (minus NUL).
+    /// let old_len = prop.value().len();
+    /// let ext = b" quiet\0";
+    /// let slot = prop.resize(old_len - 1 + ext.len()).unwrap();
+    /// slot[old_len - 1..].copy_from_slice(ext);
+    /// assert_eq!(
+    ///     prop.as_read_only().value_as::<&str>().unwrap(),
+    ///     "console=ttyS0 quiet"
+    /// );
+    /// ```
+    pub fn resize(&mut self, new_len: usize) -> Result<&mut [u8], FdtMutError> {
+        let value_offset = self.resize_zeroed(new_len)?;
+        Ok(&mut self.data.data_mut()[value_offset..value_offset + new_len])
+    }
+
+    // returns the value offset instead of a slice so callers like
+    // set_property_placeholder can re-borrow self.data after dropping self
+    pub(crate) fn resize_zeroed(&mut self, new_len: usize) -> Result<usize, FdtMutError> {
+        let (old_len, value_offset, new_padded) = self.resize_raw(new_len)?;
+        let preserve_len = old_len.min(new_len);
+        self.data.data_mut()[value_offset + preserve_len..value_offset + new_padded].fill(0);
+        Ok(value_offset)
+    }
+
+    fn resize_raw(&mut self, new_len: usize) -> Result<(usize, usize, usize), FdtMutError> {
+        let old_len = self.raw.len() as usize;
         let value_offset = self.raw.value_offset();
-        let old_padded = Fdt::align_tag_offset(self.raw.len() as usize);
+        let old_padded = Fdt::align_tag_offset(old_len);
         let new_padded_u64 = (new_len as u64)
             .checked_next_multiple_of(FDT_TAGSIZE as u64)
             .unwrap_or(u64::MAX);
@@ -95,15 +159,11 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
         let new_padded = Fdt::align_tag_offset(new_len);
         let new_len_u32 = u32::try_from(new_len).expect("length should fit in u32");
 
-        // Update the length in the FDT property header
         let (len_bytes, _) = <big_endian::U32>::mut_from_prefix(
             &mut self.data.data_mut()[self.raw.offset() + offset_of!(FdtPropertyHeader, len)..],
         )
         .expect("Fdt should be valid");
         len_bytes.set(new_len_u32);
-
-        self.data
-            .write_property_value_with_padding(&new_value, new_len, new_padded, value_offset);
 
         if new_padded < old_padded {
             self.data
@@ -113,7 +173,7 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
         debug_assert!(value_offset + new_len <= self.data.as_read_only().data().len());
         self.raw.set_len(new_len_u32);
 
-        Ok(())
+        Ok((old_len, value_offset, new_padded))
     }
 
     /// Returns a read only view of this property.
