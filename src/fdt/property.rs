@@ -123,10 +123,10 @@ pub struct FdtPropIter<'a> {
 }
 
 impl<'a> FdtPropIter<'a> {
-    pub(crate) fn new(fdt: Fdt<'a>, node_offset: usize) -> Self {
+    pub(crate) const fn new(fdt: Fdt<'a>, node_offset: u32) -> Self {
         Self {
             fdt,
-            state: CursorState::start(node_offset),
+            state: CursorState::Start(node_offset),
         }
     }
 }
