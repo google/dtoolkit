@@ -17,7 +17,6 @@ use crate::fdt::node::private::FdtChildIter;
 use crate::fdt::property::{FdtPropIter, InnerPropIter};
 use crate::fdt::{
     FDT_BEGIN_NODE, FDT_END_NODE, FDT_TAGSIZE, Fdt, FdtNode, FdtProperty, FdtPropertyHeader,
-    NameValidation,
 };
 use crate::fdt_mut::buffer::FdtBuffer;
 use crate::fdt_mut::property::FdtPropMutIter;
@@ -113,9 +112,7 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         let mut offset = self.offset + FDT_TAGSIZE;
         let name_end = fdt.find_string_end(offset).expect("valid node name");
         offset = Fdt::align_tag_offset(name_end);
-        let insert_offset = fdt
-            .skip_props(offset, NameValidation::Skip)
-            .expect("Fdt should be valid");
+        let insert_offset = fdt.skip_props(offset).expect("Fdt should be valid");
 
         let val_len = value.property_value_len();
         let padded_val_len_u64 = (val_len as u64)
