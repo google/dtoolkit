@@ -1315,6 +1315,16 @@ impl<'a> Fdt<'a> {
         &self.data[start..end]
     }
 
+    /// Returns the raw node name bytes (without trailing NUL) for the
+    /// `FDT_BEGIN_NODE` at `struct_off`.
+    pub(crate) fn node_name_bytes_at(self, struct_off: u32) -> &'a [u8] {
+        let mut cursor = RawCursor::new(struct_off);
+        cursor
+            .enter_node(self)
+            .expect("Fdt should be valid")
+            .name_bytes(self)
+    }
+
     /// Returns the blob-relative byte offset of the terminating `(0, 0)` memory
     /// reservation entry, or `None` if no terminator precedes `dt_struct`.
     pub(crate) fn memreserve_terminator_offset(self) -> Option<usize> {
