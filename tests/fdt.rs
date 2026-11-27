@@ -757,6 +757,92 @@ fn node_events_stop_at_the_end_of_the_node() {
     assert_eq!(events.next(), None);
 }
 
+#[test]
+fn event_iter_skip_current_node_skips_subtree() {
+    let dtb = include_bytes!("dtb/test_traversal.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+
+    let mut events = fdt.events();
+    assert!(matches!(
+        events.next(),
+        Some(FdtEvent::BeginNode {
+            name: "",
+            depth: 0,
+            ..
+        })
+    ));
+    // skipping `/a` jumps directly past `/a/b/c` and `/a`'s EndNode to `/d`
+    assert!(matches!(
+        events.next(),
+        Some(FdtEvent::BeginNode {
+            name: "a",
+            depth: 1,
+            ..
+        })
+    ));
+    events.skip_current_node();
+    assert!(matches!(
+        events.next(),
+        Some(FdtEvent::BeginNode {
+            name: "d",
+            depth: 1,
+            ..
+        })
+    ));
+    assert_eq!(events.next(), Some(FdtEvent::EndNode { depth: 1 }));
+    // after closing `/d`, root is open; skipping finishes the iterator
+    events.skip_current_node();
+    assert_eq!(events.next(), None);
+}
+
+#[test]
+fn event_iter_skip_current_node_at_boundaries_is_noop() {
+    let dtb = include_bytes!("dtb/test_traversal.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+
+    // calling skip_current_node before first next() is a no-op
+    let mut events = fdt.events();
+    events.skip_current_node();
+    assert!(matches!(
+        events.next(),
+        Some(FdtEvent::BeginNode {
+            name: "",
+            depth: 0,
+            ..
+        })
+    ));
+
+    // skipping an exhausted iterator is a no-op
+    for _ in &mut events {}
+    events.skip_current_node();
+    assert_eq!(events.next(), None);
+}
+
+#[test]
+fn event_iter_skip_current_node_mid_properties() {
+    let dtb = include_bytes!("dtb/test_traversal.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+
+    // skipping mid-properties inside `/a/b/c` lands on `/a/b`'s EndNode
+    let mut mid = fdt.events();
+    while let Some(ev) = mid.next() {
+        if matches!(ev, FdtEvent::Property(_)) {
+            mid.skip_current_node();
+            break;
+        }
+    }
+    assert_eq!(mid.next(), Some(FdtEvent::EndNode { depth: 2 }));
+    assert_eq!(mid.next(), Some(FdtEvent::EndNode { depth: 1 }));
+    assert!(matches!(
+        mid.next(),
+        Some(FdtEvent::BeginNode {
+            name: "d",
+            depth: 1,
+            ..
+        })
+    ));
+}
+
 /// Builds a DTB whose structure block has an `FDT_END` token inside a child
 /// of the root node.
 fn build_dtb_with_end_inside_node() -> Vec<u8> {

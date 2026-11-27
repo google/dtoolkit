@@ -65,6 +65,22 @@ impl<'a> FdtEventIter<'a> {
             cursor: RawSubtreeCursor::new(node.offset),
         }
     }
+
+    /// Skips the remainder of the currently open node, including its remaining
+    /// properties, all descendant nodes, and its closing [`FdtEvent::EndNode`].
+    ///
+    /// If called before the first event or after iteration has finished, this
+    /// is a no-op.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the underlying [`Fdt`] was constructed using an `*_unchecked`
+    /// constructor and is not valid.
+    pub fn skip_current_node(&mut self) {
+        self.cursor
+            .skip_current_node(self.fdt)
+            .expect("Fdt should be valid");
+    }
 }
 
 impl<'a> Iterator for FdtEventIter<'a> {

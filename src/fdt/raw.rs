@@ -542,6 +542,23 @@ impl RawSubtreeCursor {
         while self.next_event(fdt)?.is_some() {}
         Ok(self.offset())
     }
+
+    /// Skips remaining properties, descendants, and the closing `FDT_END_NODE`
+    /// of the currently open node.
+    pub(crate) fn skip_current_node(&mut self, fdt: Fdt<'_>) -> Result<(), FdtParseError> {
+        if self.state == RawSubtreeCursorState::Finished {
+            return Ok(());
+        }
+        let Some(target_depth) = (self.depth as usize).checked_sub(1) else {
+            return Ok(());
+        };
+        while let Some((event, depth)) = self.next_event(fdt)? {
+            if matches!(event, RawSubtreeEvent::EndNode) && depth == target_depth {
+                break;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
