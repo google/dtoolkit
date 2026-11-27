@@ -91,6 +91,21 @@ pub trait TreeStandard<'a>: Tree<'a> {
         Ok(Memory::new(node))
     }
 
+    /// Returns an iterator over all memory nodes under `/`.
+    ///
+    /// Direct children of `/` with `device_type = "memory"` are included, as
+    /// well as children without a `device_type` property whose node name
+    /// (ignoring any unit address) is `"memory"`.
+    fn memories(self) -> impl Iterator<Item = Memory<Self::Node>> + use<'a, Self> {
+        self.root().children().filter_map(|child| {
+            let is_memory = match child.property("device_type") {
+                Some(prop) => prop.value_as::<&str>() == Ok("memory"),
+                None => child.name_without_address() == "memory",
+            };
+            is_memory.then(|| Memory::new(child))
+        })
+    }
+
     /// Returns the `/reserved-memory/*` nodes, if any.
     ///
     /// # Examples

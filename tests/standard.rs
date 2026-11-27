@@ -473,3 +473,96 @@ fn build_aliases_dtb() -> Vec<u8> {
     }
     fdt.as_read_only().data().to_vec()
 }
+
+#[test]
+fn memories_and_chosen_extra_fdt() {
+    let dtb = build_memories_and_chosen_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    memories_and_chosen_extra(fdt);
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn memories_and_chosen_extra_model() {
+    let dtb = build_memories_and_chosen_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    memories_and_chosen_extra(&tree);
+}
+
+fn memories_and_chosen_extra<'a, T: Tree<'a>>(tree: T) {
+    let names: Vec<_> = tree.memories().map(|m| m.name()).collect();
+    assert_eq!(
+        names,
+        vec!["memory@80000000", "memory@100000000", "dram@200000000"]
+    );
+
+    let chosen = tree.chosen().expect("/chosen should exist");
+    assert_eq!(chosen.initrd_start(), Ok(Some(0x4000_0000)));
+    assert_eq!(chosen.initrd_end(), Ok(Some(0x1_4000_0000)));
+    assert_eq!(chosen.kaslr_seed(), Ok(Some(0x0123_4567_89ab_cdef)));
+    assert_eq!(chosen.rng_seed(), Some(b"\xde\xad\xbe\xef".as_slice()));
+}
+
+#[test]
+fn chosen_invalid_initrd_and_kaslr_lengths() {
+    let mut buf = [0u8; 512];
+    let mut fdt_mut = FdtMut::create(buf.as_mut_slice()).unwrap();
+    {
+        let mut root = fdt_mut.root_mut();
+        let mut chosen = root.add_child("chosen").unwrap();
+        chosen.add_property("linux,initrd-start", [1u8, 2]).unwrap();
+        chosen
+            .add_property("linux,initrd-end", [1u8, 2, 3, 4, 5, 6])
+            .unwrap();
+        chosen.add_property("kaslr-seed", 0x1234u32).unwrap();
+    }
+    let fdt = fdt_mut.as_read_only();
+    let chosen = fdt.chosen().unwrap();
+    assert_eq!(chosen.initrd_start(), Err(PropertyError::InvalidLength));
+    assert_eq!(chosen.initrd_end(), Err(PropertyError::InvalidLength));
+    assert_eq!(chosen.kaslr_seed(), Err(PropertyError::InvalidLength));
+    assert_eq!(chosen.rng_seed(), None);
+}
+
+fn build_memories_and_chosen_dtb() -> Vec<u8> {
+    let mut buf = [0u8; 1024];
+    let mut fdt = FdtMut::create(buf.as_mut_slice()).expect("create should succeed");
+    {
+        let mut root = fdt.root_mut();
+
+        let mut mem0 = root.add_child("memory@80000000").expect("add mem0");
+        mem0.add_property("device_type", "memory")
+            .expect("add device_type");
+
+        let mut mem1 = root.add_child("memory@100000000").expect("add mem1");
+        mem1.add_property("device_type", "memory")
+            .expect("add device_type");
+
+        let mut dram = root.add_child("dram@200000000").expect("add dram");
+        dram.add_property("device_type", "memory")
+            .expect("add device_type");
+
+        // non-memory device_type must be excluded even if named memory@*
+        let mut other = root.add_child("memory@dead").expect("add other");
+        other
+            .add_property("device_type", "other")
+            .expect("add device_type");
+
+        let mut chosen = root.add_child("chosen").expect("add /chosen");
+        // mix 32-bit start and 64-bit end to test both widths
+        chosen
+            .add_property("linux,initrd-start", 0x4000_0000u32)
+            .expect("add initrd-start");
+        chosen
+            .add_property("linux,initrd-end", 0x1_4000_0000u64)
+            .expect("add initrd-end");
+        chosen
+            .add_property("kaslr-seed", 0x0123_4567_89ab_cdef_u64)
+            .expect("add kaslr-seed");
+        chosen
+            .add_property("rng-seed", [0xdeu8, 0xad, 0xbe, 0xef])
+            .expect("add rng-seed");
+    }
+    fdt.as_read_only().data().to_vec()
+}
