@@ -441,12 +441,7 @@ impl ToPropertyValue for [u32] {
 
 impl<'a, const N: usize> FromPropertyValue<'a> for [u32; N] {
     fn from_property_value(value: &'a [u8]) -> Result<Self, PropertyError> {
-        let cells = Cells::from_property_value(value)?;
-        let arr: &[big_endian::U32; N] = cells
-            .0
-            .try_into()
-            .map_err(|_| PropertyError::InvalidLength)?;
-        Ok(arr.map(big_endian::U32::get))
+        Cells::from_property_value(value)?.exactly()
     }
 }
 
@@ -587,6 +582,92 @@ impl ToPropertyValue for Cells<'_> {
         buffer.copy_from_slice(self.0.as_bytes());
     }
 }
+
+/// Decodes a property whose value is a sequence of `N`-cell `u32` tuples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tuples<'a, const N: usize>(&'a [[big_endian::U32; N]]);
+
+impl<'a, const N: usize> Tuples<'a, N> {
+    pub(crate) fn from_cells(cells: Cells<'a>) -> Result<Self, PropertyError> {
+        if N == 0 || !cells.0.len().is_multiple_of(N) {
+            return Err(PropertyError::PropEncodedArraySizeMismatch {
+                size: size_of_val(cells.0),
+                chunk: N,
+            });
+        }
+        let (chunks, remainder) = cells.0.as_chunks::<N>();
+        debug_assert_eq!(remainder.len(), 0);
+        Ok(Self(chunks))
+    }
+
+    /// Returns the number of `N`-cell tuples.
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns `true` if there are no tuples.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns the `N`-cell tuple at `index`, or `None` if out of bounds.
+    #[must_use]
+    pub fn get(self, index: usize) -> Option<[u32; N]> {
+        self.0
+            .get(index)
+            .map(|chunk| chunk.map(big_endian::U32::get))
+    }
+
+    /// Returns an iterator over the decoded `[u32; N]` tuples.
+    #[must_use]
+    pub fn iter(self) -> TupleIter<'a, N> {
+        TupleIter(self.0.iter())
+    }
+}
+
+impl<'a, const N: usize> FromPropertyValue<'a> for Tuples<'a, N> {
+    fn from_property_value(value: &'a [u8]) -> Result<Self, PropertyError> {
+        Cells::from_property_value(value)?.tuples()
+    }
+}
+
+impl<'a, const N: usize> IntoIterator for Tuples<'a, N> {
+    type Item = [u32; N];
+    type IntoIter = TupleIter<'a, N>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// An iterator over `[u32; N]` tuples yielded by [`Tuples`].
+#[derive(Debug, Clone)]
+pub struct TupleIter<'a, const N: usize>(core::slice::Iter<'a, [big_endian::U32; N]>);
+
+impl<const N: usize> Iterator for TupleIter<'_, N> {
+    type Item = [u32; N];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|chunk| chunk.map(big_endian::U32::get))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<const N: usize> DoubleEndedIterator for TupleIter<'_, N> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0
+            .next_back()
+            .map(|chunk| chunk.map(big_endian::U32::get))
+    }
+}
+
+impl<const N: usize> ExactSizeIterator for TupleIter<'_, N> {}
+impl<const N: usize> core::iter::FusedIterator for TupleIter<'_, N> {}
 
 #[cfg(test)]
 mod tests {
@@ -922,6 +1003,80 @@ mod tests {
             Vec::<u16>::from_property_value(&[1, 2, 3]),
             Err(PropertyError::InvalidLength)
         );
+    }
+
+    #[test]
+    fn cells_inspection_and_u64_decoders() {
+        let raw = [0x1122_3344u32, 0x5566_7788, 0x99aa_bbcc, 0xddee_ff00];
+        let mut bytes = [0u8; 16];
+        raw.write_property_value(&mut bytes);
+        let cells = Cells::from_property_value(&bytes).unwrap();
+
+        assert_eq!(cells.len(), 4);
+        assert!(!cells.is_empty());
+        assert_eq!(cells.get(0), Some(0x1122_3344));
+        assert_eq!(cells.get(3), Some(0xddee_ff00));
+        assert_eq!(cells.get(4), None);
+
+        let mut it = cells.iter();
+        assert_eq!(it.len(), 4);
+        assert_eq!(it.next(), Some(0x1122_3344));
+        assert_eq!(it.next_back(), Some(0xddee_ff00));
+
+        assert_eq!(cells.u64_lo_hi(0), Some(0x5566_7788_1122_3344));
+        assert_eq!(cells.u64_lo_hi(3), None);
+        assert_eq!(cells.u64_lo_hi(usize::MAX), None);
+    }
+
+    #[test]
+    fn tuples_cell_decoder() {
+        let raw = [0x1122_3344u32, 0x5566_7788, 0x99aa_bbcc, 0xddee_ff00];
+        let mut bytes = [0u8; 16];
+        raw.write_property_value(&mut bytes);
+
+        let tuples = Tuples::<2>::from_property_value(&bytes).unwrap();
+        assert_eq!(tuples.len(), 2);
+        assert!(!tuples.is_empty());
+        assert_eq!(tuples.get(0), Some([0x1122_3344, 0x5566_7788]));
+        assert_eq!(tuples.get(1), Some([0x99aa_bbcc, 0xddee_ff00]));
+        assert_eq!(tuples.get(2), None);
+
+        let mut it = tuples.into_iter();
+        assert_eq!(it.len(), 2);
+        assert_eq!(it.next_back(), Some([0x99aa_bbcc, 0xddee_ff00]));
+        assert_eq!(it.next(), Some([0x1122_3344, 0x5566_7788]));
+        assert_eq!(it.next(), None);
+
+        // zero-width tuples never panic, even on empty input
+        assert_eq!(
+            Tuples::<0>::from_property_value(&[]),
+            Err(PropertyError::PropEncodedArraySizeMismatch { size: 0, chunk: 0 })
+        );
+        assert_eq!(
+            Tuples::<0>::from_property_value(&bytes),
+            Err(PropertyError::PropEncodedArraySizeMismatch { size: 16, chunk: 0 })
+        );
+        assert_eq!(
+            Tuples::<3>::from_property_value(&bytes),
+            Err(PropertyError::PropEncodedArraySizeMismatch { size: 16, chunk: 3 })
+        );
+        assert_eq!(
+            Tuples::<2>::from_property_value(&[1, 2, 3]),
+            Err(PropertyError::InvalidLength)
+        );
+    }
+
+    #[test]
+    fn cells_between_bounds() {
+        let raw = [0x1122_3344u32, 0x5566_7788, 0x99aa_bbcc, 0xddee_ff00];
+        let mut bytes = [0u8; 16];
+        raw.write_property_value(&mut bytes);
+        let cells = Cells::from_property_value(&bytes).unwrap();
+
+        assert_eq!(cells.between(2, 4), Ok(cells));
+        assert_eq!(cells.between(5, 8), Err(PropertyError::InvalidLength));
+        // inverted bounds return Err without panicking
+        assert_eq!(cells.between(4, 2), Err(PropertyError::InvalidLength));
     }
 
     #[cfg(feature = "alloc")]

@@ -222,7 +222,8 @@ use zerocopy::big_endian;
 use crate::error::{PropertyError, StandardError};
 use crate::standard::AddressSpaceProperties;
 pub use crate::values::{
-    FdtStringListIterator, FromPropertyValue, PropEncodedArrayIterator, ToPropertyValue,
+    FdtStringListIterator, FromPropertyValue, PropEncodedArrayIterator, ToPropertyValue, TupleIter,
+    Tuples,
 };
 
 /// A device tree.
@@ -534,7 +535,80 @@ pub trait Property<'a>: Copy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Cells<'a>(pub(crate) &'a [big_endian::U32]);
 
-impl Cells<'_> {
+impl<'a> Cells<'a> {
+    /// Returns the number of 32-bit cells.
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns `true` if there are no cells.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns the cell at `index`, or `None` if out of bounds.
+    #[must_use]
+    pub fn get(self, index: usize) -> Option<u32> {
+        self.0.get(index).map(|c| c.get())
+    }
+
+    /// Returns an iterator over the decoded `u32` cell values.
+    pub fn iter(
+        self,
+    ) -> impl ExactSizeIterator<Item = u32> + DoubleEndedIterator + core::iter::FusedIterator + 'a
+    {
+        self.0.iter().map(|c| c.get())
+    }
+
+    /// Decodes two consecutive cells starting at `index` as a little-word-order
+    /// `[lo, hi]` `u64`, returning `None` if fewer than 2 cells remain.
+    #[must_use]
+    pub fn u64_lo_hi(self, index: usize) -> Option<u64> {
+        let next = index.checked_add(1)?;
+        let lo = self.get(index)?;
+        let hi = self.get(next)?;
+        Some((u64::from(hi) << u32::BITS) | u64::from(lo))
+    }
+
+    /// Decodes exactly `N` cells into an array.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PropertyError::InvalidLength`] if `self.len() != N`.
+    pub fn exactly<const N: usize>(self) -> Result<[u32; N], PropertyError> {
+        let arr: &[big_endian::U32; N] = self
+            .0
+            .try_into()
+            .map_err(|_| PropertyError::InvalidLength)?;
+        Ok(arr.map(big_endian::U32::get))
+    }
+
+    /// Views `self` as a sequence of `N`-cell tuples.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PropertyError::PropEncodedArraySizeMismatch`] if `N == 0` or
+    /// `self.len()` is not a multiple of `N`.
+    pub fn tuples<const N: usize>(self) -> Result<Tuples<'a, N>, PropertyError> {
+        Tuples::from_cells(self)
+    }
+
+    /// Validates that `self.len()` is within `min..=max` and returns `self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PropertyError::InvalidLength`] if `min > max` or `self.len()`
+    /// is outside `min..=max`.
+    pub fn between(self, min: usize, max: usize) -> Result<Self, PropertyError> {
+        if (min..=max).contains(&self.0.len()) {
+            Ok(self)
+        } else {
+            Err(PropertyError::InvalidLength)
+        }
+    }
+
     /// Converts the value to the given integer type.
     ///
     /// # Errors
