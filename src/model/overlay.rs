@@ -294,8 +294,8 @@ fn update_phandles_recursive(
     }
 }
 
-/// Adds `offset` to all phandle properties in the given `node` and its
-/// descendants.
+/// Adds `phandle_offset` to all phandle properties in `overlay` (excluding
+/// metadata subtrees) and updates `/__local_fixups__` references.
 fn relocate_local_phandles(
     overlay: &mut DeviceTree,
     phandle_offset: u32,
@@ -305,7 +305,12 @@ fn relocate_local_phandles(
         return Ok(());
     }
 
-    offset_node_phandles(&mut overlay.root, phandle_offset)?;
+    offset_own_phandles(&mut overlay.root, phandle_offset)?;
+    for child in overlay.root.children_mut() {
+        if !matches!(child.name(), NODE_SYMBOLS | NODE_FIXUPS | NODE_LOCAL_FIXUPS) {
+            offset_node_phandles(child, phandle_offset)?;
+        }
+    }
 
     if let Some(fixup_node) = overlay.root.remove_child(NODE_LOCAL_FIXUPS) {
         update_local_references(&mut overlay.root, &fixup_node, phandle_offset)?;
@@ -314,9 +319,7 @@ fn relocate_local_phandles(
     Ok(())
 }
 
-/// Relocates all local phandles defined in `overlay` and updates internal
-/// references specified by `/__local_fixups__` by adding `phandle_offset`.
-fn offset_node_phandles(node: &mut DeviceTreeNode, offset: u32) -> Result<(), OverlayError> {
+fn offset_own_phandles(node: &mut DeviceTreeNode, offset: u32) -> Result<(), OverlayError> {
     for prop_name in PHANDLE_PROPS {
         if let Some(prop) = node.property_mut(prop_name)
             && let Ok(val) = prop.value_as::<u32>()
@@ -328,6 +331,12 @@ fn offset_node_phandles(node: &mut DeviceTreeNode, offset: u32) -> Result<(), Ov
             prop.set_value(new_val.to_be_bytes().to_vec());
         }
     }
+    Ok(())
+}
+
+/// Adds `offset` to all phandle properties in `node` and its descendants.
+fn offset_node_phandles(node: &mut DeviceTreeNode, offset: u32) -> Result<(), OverlayError> {
+    offset_own_phandles(node, offset)?;
     for child in node.children_mut() {
         offset_node_phandles(child, offset)?;
     }
@@ -625,5 +634,67 @@ mod tests {
         // Test overflow
         let result = offset_node_phandles(&mut node, u32::MAX - 100);
         assert!(matches!(result, Err(OverlayError::PhandleOverflow)));
+    }
+
+    #[test]
+    fn relocate_local_phandles_skips_metadata_nodes() {
+        let mut overlay = DeviceTree::new();
+        overlay.root.add_child(
+            DeviceTreeNode::builder(NODE_SYMBOLS)
+                .unwrap()
+                // a 4-byte string property ("/a\0\0") named "phandle" in
+                // __symbols__ must not be treated as a u32 phandle
+                .property(DeviceTreeProperty::new("phandle", b"/a\0\0".to_vec()).unwrap())
+                .build(),
+        );
+
+        relocate_local_phandles(&mut overlay, 10).unwrap();
+        assert_eq!(
+            overlay
+                .root
+                .child(NODE_SYMBOLS)
+                .unwrap()
+                .property("phandle")
+                .unwrap()
+                .value(),
+            b"/a\0\0"
+        );
+    }
+
+    #[test]
+    fn relocate_local_phandles_offsets_overlay_root_phandle() {
+        let mut overlay = DeviceTree::new();
+        overlay
+            .root
+            .add_property(DeviceTreeProperty::new("phandle", 1u32).unwrap());
+        overlay
+            .root
+            .add_property(DeviceTreeProperty::new("self-ref", 1u32).unwrap());
+        overlay.root.add_child(
+            DeviceTreeNode::builder(NODE_LOCAL_FIXUPS)
+                .unwrap()
+                .property(DeviceTreeProperty::new("self-ref", 0u32).unwrap())
+                .build(),
+        );
+
+        relocate_local_phandles(&mut overlay, 10).unwrap();
+        assert_eq!(
+            overlay
+                .root
+                .property("phandle")
+                .unwrap()
+                .value_as::<u32>()
+                .unwrap(),
+            11
+        );
+        assert_eq!(
+            overlay
+                .root
+                .property("self-ref")
+                .unwrap()
+                .value_as::<u32>()
+                .unwrap(),
+            11
+        );
     }
 }
