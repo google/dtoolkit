@@ -25,11 +25,15 @@ use crate::error::PropertyError;
 /// An iterator over the strings in a device tree property.
 #[derive(Debug, Clone)]
 pub struct FdtStringListIterator<'a> {
-    pub(crate) value: &'a [u8],
+    pub(crate) value: &'a str,
 }
 
 impl<'a> FromPropertyValue<'a> for FdtStringListIterator<'a> {
     fn from_property_value(value: &'a [u8]) -> Result<Self, PropertyError> {
+        if !value.is_empty() && !value.ends_with(&[0]) {
+            return Err(PropertyError::InvalidString);
+        }
+        let value = core::str::from_utf8(value).map_err(|_| PropertyError::InvalidString)?;
         Ok(Self { value })
     }
 }
@@ -38,13 +42,9 @@ impl<'a> Iterator for FdtStringListIterator<'a> {
     type Item = &'a str;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.value.is_empty() {
-            return None;
-        }
-        let cstr = CStr::from_bytes_until_nul(self.value).ok()?;
-        let s = cstr.to_str().ok()?;
-        self.value = &self.value[s.len() + 1..];
-        Some(s)
+        let (head, tail) = self.value.split_once('\0')?;
+        self.value = tail;
+        Some(head)
     }
 }
 
@@ -449,7 +449,7 @@ impl ToPropertyValue for [&str] {
 #[cfg(feature = "alloc")]
 impl<'a> FromPropertyValue<'a> for Vec<&'a str> {
     fn from_property_value(value: &'a [u8]) -> Result<Self, PropertyError> {
-        Ok(FdtStringListIterator { value }.collect::<Vec<_>>())
+        Ok(FdtStringListIterator::from_property_value(value)?.collect())
     }
 }
 
@@ -710,6 +710,40 @@ mod tests {
         let mut str_list_buf = [0u8; 8];
         str_list.write_property_value(&mut str_list_buf);
         assert_eq!(&str_list_buf, b"abc\0def\0");
+    }
+
+    #[test]
+    fn string_list_validates_trailing_nul_and_utf8() {
+        let mut empty = FdtStringListIterator::from_property_value(b"").unwrap();
+        assert_eq!(empty.next(), None);
+        assert_eq!(empty.next(), None);
+
+        let mut single_empty = FdtStringListIterator::from_property_value(b"\0").unwrap();
+        assert_eq!(single_empty.next(), Some(""));
+        assert_eq!(single_empty.next(), None);
+
+        let mut list = FdtStringListIterator::from_property_value(b"a\0\0b\0").unwrap();
+        assert_eq!(list.next(), Some("a"));
+        assert_eq!(list.next(), Some(""));
+        assert_eq!(list.next(), Some("b"));
+        assert_eq!(list.next(), None);
+
+        for invalid in [
+            b"foo".as_slice(),
+            b"foo\0bar",
+            b"\xff\0",
+            b"foo\0\xff\0bar\0",
+        ] {
+            assert_eq!(
+                FdtStringListIterator::from_property_value(invalid).unwrap_err(),
+                PropertyError::InvalidString
+            );
+            #[cfg(feature = "alloc")]
+            assert_eq!(
+                Vec::<&str>::from_property_value(invalid),
+                Err(PropertyError::InvalidString)
+            );
+        }
     }
 
     #[test]
