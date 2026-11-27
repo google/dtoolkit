@@ -199,7 +199,7 @@ impl<'a> FixupLocation<'a> {
         let offset = offset_str
             .parse::<usize>()
             .map_err(|_| OverlayError::InvalidFixupLocation)?;
-        if offset % 4 != 0 {
+        if !offset.is_multiple_of(size_of::<u32>()) {
             return Err(OverlayError::InvalidFixupLocation);
         }
 
@@ -245,7 +245,7 @@ mod tests {
     use crate::model::{DeviceTreeNode, DeviceTreeProperty};
 
     #[test]
-    fn test_parse_fixup_location() {
+    fn parse_fixup_location() {
         let loc = FixupLocation::parse("/fragment@0/__overlay__/dev@1000:clocks:0").unwrap();
         assert_eq!(loc.node_path, "/fragment@0/__overlay__/dev@1000");
         assert_eq!(loc.property_name, "clocks");
@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     #[cfg(feature = "write")]
-    fn test_get_phandle() {
+    fn get_phandle_precedence() {
         let mut node = DeviceTreeNode::new("test").unwrap();
         assert_eq!(get_phandle(node.as_read_only()), None);
 
