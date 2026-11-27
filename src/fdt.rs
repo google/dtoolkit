@@ -21,7 +21,6 @@ pub(crate) mod node;
 pub(crate) mod property;
 pub(crate) mod raw;
 
-use core::ffi::CStr;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::iter::FusedIterator;
 use core::mem::offset_of;
@@ -686,27 +685,33 @@ impl<'a> Fdt<'a> {
                             node.offset(),
                         ));
                     }
-                    let name = core::str::from_utf8(node.name_bytes(self)).map_err(|_| {
-                        FdtParseError::new(FdtErrorKind::InvalidString, node.name_offset())
-                    })?;
-                    if depth == 0 {
-                        if !name.is_empty() {
-                            return Err(FdtParseError::new(
-                                FdtErrorKind::InvalidNodeName,
-                                node.name_offset(),
-                            ));
-                        }
-                    } else if !crate::validate::is_valid_node_name(name, options.strict_name_length)
-                    {
-                        return Err(FdtParseError::new(
-                            FdtErrorKind::InvalidNodeName,
-                            node.name_offset(),
-                        ));
+                    let name = node.name_bytes(self);
+                    let valid = if depth == 0 {
+                        name.is_empty()
+                    } else {
+                        crate::validate::is_valid_node_name_bytes(name, options.strict_name_length)
+                    };
+                    if !valid {
+                        let kind = if core::str::from_utf8(name).is_err() {
+                            FdtErrorKind::InvalidString
+                        } else {
+                            FdtErrorKind::InvalidNodeName
+                        };
+                        return Err(FdtParseError::new(kind, node.name_offset()));
                     }
                 }
                 RawSubtreeEvent::Property(prop) => {
-                    let name = self.string(prop.nameoff() as usize)?;
-                    if !crate::validate::is_valid_property_name(name, options.strict_name_length) {
+                    let raw = self.string_bytes(prop.nameoff() as usize)?;
+                    if !crate::validate::is_valid_property_name_bytes(
+                        raw,
+                        options.strict_name_length,
+                    ) {
+                        if core::str::from_utf8(raw).is_err() {
+                            return Err(FdtParseError::new(
+                                FdtErrorKind::InvalidString,
+                                self.header().off_dt_strings() as usize + prop.nameoff() as usize,
+                            ));
+                        }
                         return Err(FdtParseError::new(
                             FdtErrorKind::InvalidPropertyName,
                             prop.offset() + core::mem::offset_of!(FdtPropertyHeader, nameoff),
@@ -965,8 +970,11 @@ impl<'a> Fdt<'a> {
         FdtToken::try_from(val).map_err(|t| FdtParseError::new(FdtErrorKind::BadToken(t), offset))
     }
 
-    /// Returns a string from the string block.
-    pub(crate) fn string(self, string_block_offset: usize) -> Result<&'a str, FdtParseError> {
+    /// Returns raw NUL-terminated bytes (without the NUL) from `dt_strings`.
+    pub(crate) fn string_bytes(
+        self,
+        string_block_offset: usize,
+    ) -> Result<&'a [u8], FdtParseError> {
         let header = self.header();
         let str_block_start = header.off_dt_strings() as usize;
         let str_block_size = header.size_dt_strings() as usize;
@@ -977,17 +985,28 @@ impl<'a> Fdt<'a> {
             ));
         }
 
-        let str_block_end = str_block_start + str_block_size;
         let str_start = str_block_start + string_block_offset;
+        let str_block_end = str_block_start + str_block_size;
         let slice = self
             .data
             .get(str_start..str_block_end)
             .ok_or(FdtParseError::new(FdtErrorKind::InvalidOffset, str_start))?;
+        let nul_pos = slice
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or(FdtParseError::new(FdtErrorKind::InvalidString, str_start))?;
+        Ok(&slice[..nul_pos])
+    }
 
-        match CStr::from_bytes_until_nul(slice).map(CStr::to_str) {
-            Ok(Ok(val)) => Ok(val),
-            _ => Err(FdtParseError::new(FdtErrorKind::InvalidString, str_start)),
-        }
+    /// Returns a string from the string block.
+    pub(crate) fn string(self, string_block_offset: usize) -> Result<&'a str, FdtParseError> {
+        let raw = self.string_bytes(string_block_offset)?;
+        core::str::from_utf8(raw).map_err(|_| {
+            FdtParseError::new(
+                FdtErrorKind::InvalidString,
+                self.header().off_dt_strings() as usize + string_block_offset,
+            )
+        })
     }
 
     pub(crate) fn find_string_end(self, start: usize) -> Result<usize, FdtParseError> {
@@ -1008,7 +1027,7 @@ impl<'a> Fdt<'a> {
             .ok_or_else(|| FdtParseError::new(FdtErrorKind::InvalidOffset, offset))
     }
 
-    pub(crate) fn align_tag_offset(offset: usize) -> usize {
+    pub(crate) const fn align_tag_offset(offset: usize) -> usize {
         debug_assert!(offset <= isize::MAX.cast_unsigned());
         offset.next_multiple_of(FDT_TAGSIZE)
     }
@@ -1633,5 +1652,145 @@ mod tests {
             fdt.string(usize::MAX).unwrap_err(),
             FdtParseError::new(FdtErrorKind::InvalidLength, usize::MAX)
         );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn root_node_non_utf8_name_returns_invalid_string() {
+        let off_dt_struct = size_of::<FdtHeader>() + size_of::<RawMemoryReservation>();
+        let mut s = Vec::new();
+        s.extend_from_slice(&FDT_BEGIN_NODE.to_be_bytes());
+        s.extend_from_slice(&[0xff, 0x00, 0x00, 0x00]);
+        s.extend_from_slice(&FDT_END_NODE.to_be_bytes());
+        s.extend_from_slice(&FDT_END.to_be_bytes());
+        assert_eq!(
+            Fdt::new(&build_raw_blob(&s, &[])).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::InvalidString, off_dt_struct + FDT_TAGSIZE)
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn root_node_non_empty_ascii_name_returns_invalid_node_name() {
+        let off_dt_struct = size_of::<FdtHeader>() + size_of::<RawMemoryReservation>();
+        let mut s = Vec::new();
+        s.extend_from_slice(&FDT_BEGIN_NODE.to_be_bytes());
+        s.extend_from_slice(b"abc\0");
+        s.extend_from_slice(&FDT_END_NODE.to_be_bytes());
+        s.extend_from_slice(&FDT_END.to_be_bytes());
+        assert_eq!(
+            Fdt::new(&build_raw_blob(&s, &[])).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::InvalidNodeName, off_dt_struct + FDT_TAGSIZE)
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn child_node_non_utf8_name_returns_invalid_string() {
+        let off_dt_struct = size_of::<FdtHeader>() + size_of::<RawMemoryReservation>();
+        let mut s = Vec::new();
+        s.extend_from_slice(&FDT_BEGIN_NODE.to_be_bytes());
+        s.extend_from_slice(&[0u8; FDT_TAGSIZE]);
+        let child_off = off_dt_struct + s.len();
+        s.extend_from_slice(&FDT_BEGIN_NODE.to_be_bytes());
+        s.extend_from_slice(&[b'a', 0xff, 0x00, 0x00]);
+        s.extend_from_slice(&FDT_END_NODE.to_be_bytes());
+        s.extend_from_slice(&FDT_END_NODE.to_be_bytes());
+        s.extend_from_slice(&FDT_END.to_be_bytes());
+        assert_eq!(
+            Fdt::new(&build_raw_blob(&s, &[])).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::InvalidString, child_off + FDT_TAGSIZE)
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    fn single_prop_structure() -> (Vec<u8>, usize, usize) {
+        let off_dt_struct = size_of::<FdtHeader>() + size_of::<RawMemoryReservation>();
+        let mut s = Vec::new();
+        s.extend_from_slice(&FDT_BEGIN_NODE.to_be_bytes());
+        s.extend_from_slice(&[0u8; FDT_TAGSIZE]);
+        let prop_off = off_dt_struct + s.len();
+        s.extend_from_slice(&FDT_PROP.to_be_bytes());
+        s.extend_from_slice(&0u32.to_be_bytes());
+        s.extend_from_slice(&0u32.to_be_bytes());
+        s.extend_from_slice(&FDT_END_NODE.to_be_bytes());
+        s.extend_from_slice(&FDT_END.to_be_bytes());
+        let off_dt_strings = off_dt_struct + s.len();
+        (s, prop_off, off_dt_strings)
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn property_name_non_utf8_returns_invalid_string() {
+        let (s, _, off_dt_strings) = single_prop_structure();
+        assert_eq!(
+            Fdt::new(&build_raw_blob(&s, &[0xff, 0x00])).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::InvalidString, off_dt_strings)
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn property_name_invalid_ascii_returns_invalid_property_name() {
+        let (s, prop_off, _) = single_prop_structure();
+        assert_eq!(
+            Fdt::new(&build_raw_blob(&s, b"bad name\0")).unwrap_err(),
+            FdtParseError::new(
+                FdtErrorKind::InvalidPropertyName,
+                prop_off + core::mem::offset_of!(FdtPropertyHeader, nameoff),
+            )
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn property_name_unterminated_returns_invalid_string() {
+        let (s, _, off_dt_strings) = single_prop_structure();
+        assert_eq!(
+            Fdt::new(&build_raw_blob(&s, b"no-nul")).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::InvalidString, off_dt_strings)
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn property_name_out_of_bounds_returns_invalid_length() {
+        let (s, _, off_dt_strings) = single_prop_structure();
+        assert_eq!(
+            Fdt::new(&build_raw_blob(&s, &[])).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::InvalidLength, off_dt_strings)
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    fn build_raw_blob(structure: &[u8], strings: &[u8]) -> Vec<u8> {
+        let off_mem_rsvmap =
+            u32::try_from(size_of::<FdtHeader>()).expect("header size fits in u32");
+        let off_dt_struct = off_mem_rsvmap
+            + u32::try_from(size_of::<RawMemoryReservation>()).expect("rsv size fits in u32");
+        let size_dt_struct = u32::try_from(structure.len()).expect("structure length fits in u32");
+        let off_dt_strings = off_dt_struct + size_dt_struct;
+        let size_dt_strings = u32::try_from(strings.len()).expect("strings length fits in u32");
+        let totalsize = off_dt_strings + size_dt_strings;
+
+        let mut data = Vec::with_capacity(totalsize as usize);
+        for value in [
+            FDT_MAGIC,
+            totalsize,
+            off_dt_struct,
+            off_dt_strings,
+            off_mem_rsvmap,
+            FDT_VERSION,
+            FDT_LAST_COMP_VERSION,
+            0,
+            size_dt_strings,
+            size_dt_struct,
+        ] {
+            data.extend_from_slice(&value.to_be_bytes());
+        }
+        data.extend_from_slice(&[0u8; size_of::<RawMemoryReservation>()]);
+        data.extend_from_slice(structure);
+        data.extend_from_slice(strings);
+        data
     }
 }

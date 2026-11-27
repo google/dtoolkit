@@ -10,14 +10,57 @@
 
 const MAX_NAME_LEN: usize = 31;
 
-const fn is_valid_node_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, ',' | '.' | '_' | '+' | '-')
-}
+const VALID_NODE_BYTE: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut b = 0u8;
+    loop {
+        table[b as usize] =
+            b.is_ascii_alphanumeric() || matches!(b, b',' | b'.' | b'_' | b'+' | b'-');
+        if b == u8::MAX {
+            break;
+        }
+        b += 1;
+    }
+    table
+};
 
-const fn is_valid_property_char(c: char) -> bool {
+const VALID_PROPERTY_BYTE: [bool; 256] = {
+    let mut table = VALID_NODE_BYTE;
     // `*` is not allowed by the Devicetree Specification, but is allowed by
     // dtc.
-    is_valid_node_char(c) || matches!(c, '*' | '?' | '#')
+    table[b'*' as usize] = true;
+    table[b'?' as usize] = true;
+    table[b'#' as usize] = true;
+    table
+};
+
+/// Validates a node name byte slice according to the Devicetree Specification.
+///
+/// Every valid byte is ASCII, so a `true` return implies the slice is also
+/// valid UTF-8. If `strict_length` is `true`, the node name (before `@`) must
+/// not exceed 31 bytes.
+pub(crate) fn is_valid_node_name_bytes(name: &[u8], strict_length: bool) -> bool {
+    let (node_name, unit_address) = match name.iter().position(|&b| b == b'@') {
+        Some(at) => (&name[..at], Some(&name[at + 1..])),
+        None => (name, None),
+    };
+
+    if node_name.is_empty() || (strict_length && node_name.len() > MAX_NAME_LEN) {
+        return false;
+    }
+
+    if !node_name.iter().all(|&b| VALID_NODE_BYTE[b as usize]) {
+        return false;
+    }
+
+    // because `@` is not in VALID_NODE_BYTE, this also rejects multiple `@`
+    if let Some(addr) = unit_address
+        && (addr.is_empty() || !addr.iter().all(|&b| VALID_NODE_BYTE[b as usize]))
+    {
+        return false;
+    }
+
+    true
 }
 
 /// Validates a node name according to the Devicetree Specification.
@@ -27,33 +70,21 @@ const fn is_valid_property_char(c: char) -> bool {
 ///
 /// Returns `true` if valid, `false` otherwise.
 pub(crate) fn is_valid_node_name(name: &str, strict_length: bool) -> bool {
-    let mut parts = name.split('@');
-    let node_name = parts.next().unwrap_or("");
-    let unit_address = parts.next();
+    is_valid_node_name_bytes(name.as_bytes(), strict_length)
+}
 
-    if parts.next().is_some() {
+/// Validates a property name byte slice according to `dtc`'s non-strict rules
+/// (`[a-zA-Z0-9,._+*#?-]+`).
+///
+/// Every valid byte is ASCII, so a `true` return implies the slice is also
+/// valid UTF-8. If `strict_length` is `true`, the property name must not exceed
+/// 31 bytes.
+pub(crate) fn is_valid_property_name_bytes(name: &[u8], strict_length: bool) -> bool {
+    if name.is_empty() || (strict_length && name.len() > MAX_NAME_LEN) {
         return false;
     }
 
-    if node_name.is_empty() || (strict_length && node_name.len() > MAX_NAME_LEN) {
-        return false;
-    }
-
-    if !node_name.chars().all(is_valid_node_char) {
-        return false;
-    }
-
-    // Check unit-address if present
-    if let Some(addr) = unit_address {
-        if addr.is_empty() {
-            return false;
-        }
-        if !addr.chars().all(is_valid_node_char) {
-            return false;
-        }
-    }
-
-    true
+    name.iter().all(|&b| VALID_PROPERTY_BYTE[b as usize])
 }
 
 /// Validates a property name according to `dtc`'s non-strict rules
@@ -64,11 +95,7 @@ pub(crate) fn is_valid_node_name(name: &str, strict_length: bool) -> bool {
 ///
 /// Returns `true` if valid, `false` otherwise.
 pub(crate) fn is_valid_property_name(name: &str, strict_length: bool) -> bool {
-    if name.is_empty() || (strict_length && name.len() > MAX_NAME_LEN) {
-        return false;
-    }
-
-    name.chars().all(is_valid_property_char)
+    is_valid_property_name_bytes(name.as_bytes(), strict_length)
 }
 
 #[cfg(test)]
