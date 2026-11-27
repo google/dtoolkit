@@ -48,6 +48,8 @@ impl<'a> Iterator for FdtStringListIterator<'a> {
     }
 }
 
+impl core::iter::FusedIterator for FdtStringListIterator<'_> {}
+
 /// An iterator over the prop-encoded-array elements of a device tree property.
 #[derive(Debug, Clone)]
 pub struct PropEncodedArrayIterator<'a, const N: usize> {
