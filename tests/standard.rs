@@ -331,3 +331,79 @@ fn build_phandle_dtb() -> Vec<u8> {
     }
     fdt.as_read_only().data().to_vec()
 }
+
+#[test]
+fn aliases_lookup_fdt() {
+    let dtb = build_aliases_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    check_aliases(fdt);
+
+    let aliases = fdt.aliases().unwrap();
+    assert!(format!("{aliases}").starts_with("aliases {"));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn aliases_lookup_model() {
+    let dtb = build_aliases_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    check_aliases(&tree);
+}
+
+fn check_aliases<'a, T: Tree<'a>>(tree: T) {
+    let aliases = tree.aliases().expect("/aliases should exist");
+    assert_eq!(aliases.name(), "aliases");
+    assert_eq!(aliases.get("serial0"), Ok(Some("/soc/serial@1000")));
+    assert_eq!(aliases.get("dangling"), Ok(Some("/does/not/exist")));
+    assert_eq!(aliases.get("invalid"), Err(PropertyError::InvalidString));
+    assert_eq!(aliases.get("missing"), Ok(None));
+
+    let entries: Vec<_> = aliases.iter().collect();
+    assert_eq!(
+        entries,
+        vec![
+            ("serial0", Ok("/soc/serial@1000")),
+            ("dangling", Ok("/does/not/exist")),
+            ("invalid", Err(PropertyError::InvalidString)),
+        ]
+    );
+
+    assert_eq!(tree.resolve_alias("serial0"), Some("/soc/serial@1000"));
+    assert_eq!(tree.resolve_alias("invalid"), None);
+    assert_eq!(tree.resolve_alias("missing"), None);
+
+    assert_eq!(
+        tree.find_node_by_alias("serial0").unwrap().name(),
+        "serial@1000"
+    );
+    assert!(tree.find_node_by_alias("dangling").is_none());
+    assert!(tree.find_node_by_alias("invalid").is_none());
+    assert!(tree.find_node_by_alias("missing").is_none());
+
+    // Tree::find_node remains strictly /-prefixed without alias fallback
+    assert!(tree.find_node("serial0").is_none());
+}
+
+fn build_aliases_dtb() -> Vec<u8> {
+    let mut buf = [0u8; 1024];
+    let mut fdt = FdtMut::create(buf.as_mut_slice()).expect("create should succeed");
+    {
+        let mut root = fdt.root_mut();
+
+        let mut aliases = root.add_child("aliases").expect("add /aliases");
+        aliases
+            .add_property("serial0", "/soc/serial@1000")
+            .expect("add serial0");
+        aliases
+            .add_property("dangling", "/does/not/exist")
+            .expect("add dangling");
+        aliases
+            .add_property("invalid", b"no-nul".as_slice())
+            .expect("add invalid");
+
+        let mut soc = root.add_child("soc").expect("add /soc");
+        soc.add_child("serial@1000").expect("add /soc/serial@1000");
+    }
+    fdt.as_read_only().data().to_vec()
+}

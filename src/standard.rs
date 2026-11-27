@@ -8,6 +8,7 @@
 
 //! Standard nodes and properties.
 
+mod aliases;
 mod chosen;
 mod cpus;
 mod memory;
@@ -15,6 +16,7 @@ mod ranges;
 mod reg;
 mod status;
 
+pub use self::aliases::Aliases;
 pub use self::chosen::Chosen;
 pub use self::cpus::{Cpu, Cpus};
 pub use self::memory::{InitialMappedArea, Memory, ReservedMemory};
@@ -136,6 +138,30 @@ pub trait TreeStandard<'a>: Tree<'a> {
     fn chosen(self) -> Option<Chosen<Self::Node>> {
         let node = self.find_node("/chosen")?;
         Some(Chosen::new(node))
+    }
+
+    /// Returns the `/aliases` node, if it exists.
+    #[must_use]
+    fn aliases(self) -> Option<Aliases<Self::Node>> {
+        let node = self.find_node("/aliases")?;
+        Some(Aliases::new(node))
+    }
+
+    /// Resolves `alias` in `/aliases` to its target path, if present and a
+    /// valid string.
+    #[must_use]
+    fn resolve_alias(self, alias: &str) -> Option<&'a str> {
+        self.aliases()?.get(alias).ok().flatten()
+    }
+
+    /// Resolves `alias` in `/aliases` and looks up the target node by path.
+    ///
+    /// Returns `None` if `/aliases` is missing, `alias` is not defined or
+    /// malformed, or the target path does not match a node.
+    #[must_use]
+    fn find_node_by_alias(self, alias: &str) -> Option<Self::Node> {
+        let path = self.resolve_alias(alias)?;
+        self.find_node(path)
     }
 
     /// Finds the first node in the tree with the given `phandle` (or legacy
