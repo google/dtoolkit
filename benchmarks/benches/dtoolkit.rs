@@ -105,6 +105,18 @@ mod traverse {
     }
 
     #[divan::bench(args = FixtureKind::ALL)]
+    fn find_node_model_exact(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        bencher.bench_local(|| black_box(&fx.tree).find_node(black_box(fx.deep_exact_path)));
+    }
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn find_node_model_no_addr(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        bencher.bench_local(|| black_box(&fx.tree).find_node(black_box(fx.deep_no_addr_path)));
+    }
+
+    #[divan::bench(args = FixtureKind::ALL)]
     fn node_at_offset_tail(bencher: Bencher, kind: FixtureKind) {
         let fx = fixture(kind);
         let fdt = Fdt::new(&fx.dtb).unwrap();
@@ -132,6 +144,135 @@ mod traverse {
             }
             total
         });
+    }
+}
+
+mod mutate {
+    use divan::counter::BytesCount;
+    use divan::{Bencher, black_box};
+    use dtoolkit::fdt_mut::FdtMut;
+    use dtoolkit_benchmarks::{FixtureKind, fixture};
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn set_value_same_size(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        let mut buf = fx.dtb.clone();
+        let mut fdt = FdtMut::new(buf.as_mut_slice()).unwrap();
+        let mut node = fdt.find_node_mut("/chosen").unwrap();
+        let mut prop = node.property_mut("status").unwrap();
+        bencher.bench_local(|| {
+            prop.set_value(black_box("fail")).unwrap();
+        });
+    }
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn set_value_grow_slice(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        let payload = [b'a'; 128];
+        bencher
+            .counter(BytesCount::of_slice(&fx.dtb))
+            .with_inputs(|| {
+                let mut buf = Vec::with_capacity(fx.dtb.len() + 256);
+                buf.extend_from_slice(&fx.dtb);
+                buf.resize(fx.dtb.len() + 256, 0);
+                buf
+            })
+            .bench_local_values(|mut buf| {
+                let mut fdt = FdtMut::new_unchecked(buf.as_mut_slice());
+                let mut node = fdt.find_node_mut("/chosen").unwrap();
+                let mut prop = node.property_mut("bootargs").unwrap();
+                prop.set_value(black_box(payload)).unwrap();
+                buf
+            });
+    }
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn add_property_existing_name(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        bencher
+            .counter(BytesCount::of_slice(&fx.dtb))
+            .with_inputs(|| fx.dtb.clone())
+            .bench_local_values(|buf| {
+                let mut fdt = FdtMut::new_unchecked(buf);
+                let mut node = fdt.find_node_mut("/chosen").unwrap();
+                node.add_property(black_box("dma-coherent"), black_box(b"".as_slice()))
+                    .unwrap();
+                fdt
+            });
+    }
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn add_property_new_name(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        bencher
+            .counter(BytesCount::of_slice(&fx.dtb))
+            .with_inputs(|| fx.dtb.clone())
+            .bench_local_values(|buf| {
+                let mut fdt = FdtMut::new_unchecked(buf);
+                let mut node = fdt.find_node_mut("/chosen").unwrap();
+                node.add_property(black_box("vendor,bench-prop"), black_box(0xdead_beef_u32))
+                    .unwrap();
+                fdt
+            });
+    }
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn compact_fragmented(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        bencher
+            .counter(BytesCount::of_slice(&fx.fragmented_dtb))
+            .with_inputs(|| fx.fragmented_dtb.clone())
+            .bench_local_values(|buf| {
+                let mut fdt = FdtMut::new_unchecked(buf);
+                fdt.compact();
+                fdt
+            });
+    }
+}
+
+mod model {
+    use std::fmt::Write as _;
+
+    use divan::counter::BytesCount;
+    use divan::{Bencher, black_box};
+    use dtoolkit::fdt::Fdt;
+    use dtoolkit_benchmarks::{FixtureKind, fixture};
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn to_dtb(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        bencher
+            .counter(BytesCount::of_slice(&fx.dtb))
+            .bench_local(|| black_box(&fx.tree).to_dtb());
+    }
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn display_fdt(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        let fdt = Fdt::new(&fx.dtb).unwrap();
+        let mut out = String::new();
+        write!(&mut out, "{fdt}").unwrap();
+        bencher
+            .counter(BytesCount::of_slice(&fx.dtb))
+            .bench_local(|| {
+                out.clear();
+                write!(&mut out, "{}", black_box(fdt)).unwrap();
+                out.len()
+            });
+    }
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn display_device_tree(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        let mut out = String::new();
+        write!(&mut out, "{}", fx.tree).unwrap();
+        bencher
+            .counter(BytesCount::of_slice(&fx.dtb))
+            .bench_local(|| {
+                out.clear();
+                write!(&mut out, "{}", black_box(&fx.tree)).unwrap();
+                out.len()
+            });
     }
 }
 

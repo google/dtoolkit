@@ -11,10 +11,11 @@
 use std::fmt::{self, Display, Formatter};
 use std::sync::LazyLock;
 
-use dtoolkit::fdt::{Fdt, FdtOptions};
+use dtoolkit::fdt::{Fdt, FdtNode, FdtOptions};
+use dtoolkit::fdt_mut::FdtMut;
 use dtoolkit::memreserve::MemoryReservation;
 use dtoolkit::model::{DeviceTree, DeviceTreeNode, DeviceTreeNodeBuilder, DeviceTreeProperty};
-use dtoolkit::{ToPropertyValue, Tree};
+use dtoolkit::{Node, ToPropertyValue, Tree};
 
 /// Synthetic device tree topologies used by the benchmark suite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,8 @@ impl Display for FixtureKind {
 #[derive(Debug)]
 pub struct Fixture {
     pub dtb: Vec<u8>,
+    pub tree: DeviceTree,
+    pub fragmented_dtb: Vec<u8>,
     pub deep_exact_path: &'static str,
     pub deep_no_addr_path: &'static str,
     pub tail_offset: usize,
@@ -94,6 +97,7 @@ fn build_fixture(
 ) -> Fixture {
     let fdt = Fdt::with_options(&dtb, FdtOptions::new().strict_name_length(true))
         .expect("benchmark fixture DTB should be strictly valid");
+    let tree = DeviceTree::from_fdt(&fdt);
     let tail_offset = fdt
         .find_node(deep_exact_path)
         .expect("deep_exact_path should exist")
@@ -102,12 +106,46 @@ fn build_fixture(
         fdt.find_node(deep_no_addr_path).is_some(),
         "deep_no_addr_path should exist"
     );
+    let fragmented_dtb = build_fragmented_dtb(&dtb, fdt);
     Fixture {
         dtb,
+        tree,
+        fragmented_dtb,
         deep_exact_path,
         deep_no_addr_path,
         tail_offset,
     }
+}
+
+fn build_fragmented_dtb(dtb: &[u8], fdt: Fdt<'_>) -> Vec<u8> {
+    fn collect_leaves(node: FdtNode<'_>, depth: usize, seen: &mut usize, out: &mut Vec<usize>) {
+        let mut has_children = false;
+        for child in node.children() {
+            has_children = true;
+            collect_leaves(child, depth + 1, seen, out);
+        }
+        if !has_children && depth >= 2 {
+            if (*seen).is_multiple_of(3) {
+                out.push(node.offset());
+            }
+            *seen += 1;
+        }
+    }
+
+    let mut leaf_offsets = Vec::new();
+    let mut seen = 0usize;
+    collect_leaves(fdt.root(), 0, &mut seen, &mut leaf_offsets);
+
+    let mut fragmented = dtb.to_vec();
+    let mut fdt_mut = FdtMut::new(&mut fragmented).expect("valid fixture DTB");
+    for offset in leaf_offsets {
+        fdt_mut
+            .node_at_offset_mut(offset)
+            .expect("leaf offset should exist")
+            .remove()
+            .expect("leaf node should be removable");
+    }
+    fragmented
 }
 
 struct NodeBuilder(DeviceTreeNodeBuilder);
@@ -421,5 +459,18 @@ mod tests {
         assert_eq!(bus.ranges().unwrap().unwrap().count(), 2);
         let ctrl = fdt.find_node("/soc/bus@10000000/i2c@0").unwrap();
         assert_eq!(ctrl.reg().unwrap().unwrap().count(), 4);
+    }
+
+    #[test]
+    fn fragmented_fixtures_shrink_on_compact() {
+        for kind in FixtureKind::ALL {
+            let fx = fixture(kind);
+            let mut buf = fx.fragmented_dtb.clone();
+            let before = buf.len();
+            let mut fdt = dtoolkit::fdt_mut::FdtMut::new(&mut buf).unwrap();
+            fdt.compact();
+            assert!(buf.len() < before);
+            assert!(Fdt::new(&buf).is_ok());
+        }
     }
 }
