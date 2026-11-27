@@ -31,7 +31,10 @@ use zerocopy::FromBytes;
 use zerocopy::byteorder::big_endian;
 // Glob import to avoid duplicate import errors if the `derive` feature is
 // enabled on `zerocopy`. See https://github.com/google/zerocopy/issues/1587.
-#[allow(clippy::wildcard_imports)]
+#[allow(
+    clippy::wildcard_imports,
+    reason = "avoid duplicate import errors if the derive feature is enabled on zerocopy"
+)]
 use zerocopy_derive::*;
 
 pub use self::event::{FdtEvent, FdtEventIter};
@@ -752,7 +755,7 @@ impl<'a> Fdt<'a> {
             ));
         }
 
-        if !off_mem_rsvmap.is_multiple_of(8) {
+        if !off_mem_rsvmap.is_multiple_of(size_of::<u64>()) {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("memrsvmap is not 8-byte aligned"),
                 offset_of!(FdtHeader, off_mem_rsvmap),
@@ -766,7 +769,7 @@ impl<'a> Fdt<'a> {
             ));
         }
 
-        if !off_dt_struct.is_multiple_of(4) {
+        if !off_dt_struct.is_multiple_of(FDT_TAGSIZE) {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("struct offset is not 4-byte aligned"),
                 offset_of!(FdtHeader, off_dt_struct),

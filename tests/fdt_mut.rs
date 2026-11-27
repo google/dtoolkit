@@ -15,7 +15,7 @@ use dtoolkit::{Node, Property, ToPropertyValue, Tree};
 use zerocopy::FromBytes;
 
 // The helpers are shared with `tests/fdt.rs`; this crate uses only some.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "helpers are shared with tests/fdt.rs")]
 mod common;
 
 use common::{FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, build_dtb, push_token};

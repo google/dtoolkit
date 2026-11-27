@@ -11,7 +11,10 @@
 use zerocopy::big_endian;
 // Glob import to avoid duplicate import errors if the `derive` feature is
 // enabled on `zerocopy`. See https://github.com/google/zerocopy/issues/1587.
-#[allow(clippy::wildcard_imports)]
+#[allow(
+    clippy::wildcard_imports,
+    reason = "avoid duplicate import errors if the derive feature is enabled on zerocopy"
+)]
 use zerocopy_derive::*;
 
 /// A 64-bit memory reservation.
