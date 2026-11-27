@@ -597,9 +597,9 @@ impl<'a> FdtMut<&'a mut [u8]> {
     ///
     /// # Safety
     ///
-    /// - If `options.max_size >= size_of::<FdtHeader>()` (40 bytes), `data`
-    ///   must be non-null and valid for reading at least 8 initialized bytes
-    ///   (`magic` and `totalsize`).
+    /// - If `data` is non-null and `options.max_size >= size_of::<FdtHeader>()`
+    ///   (40 bytes), `data` must be valid for reading at least 8 initialized
+    ///   bytes (`magic` and `totalsize`).
     /// - If the header contains a valid FDT magic number and `40 <= totalsize
     ///   <= options.max_size` (and `totalsize <= isize::MAX`), the memory
     ///   region starting at `data` and spanning `totalsize` bytes must lie
@@ -635,9 +635,10 @@ impl<'a> FdtMut<&'a mut [u8]> {
         data: *mut u8,
         options: FdtOptions,
     ) -> Result<Self, FdtParseError> {
-        // SAFETY: The caller guarantees that `data` points to a readable FDT
-        // header prefix (when `options.max_size >= size_of::<FdtHeader>()`) and
-        // spans `totalsize` writable bytes when the FDT is valid and
+        // SAFETY: The caller guarantees that `data` (if non-null) points to a
+        // readable FDT header prefix (when
+        // `options.max_size >= size_of::<FdtHeader>()`) and spans `totalsize`
+        // writable bytes when the FDT is valid and
         // `40 <= totalsize <= options.max_size`.
         let size = unsafe { Fdt::from_raw_with_options(data.cast_const(), options)? }
             .data()
@@ -659,8 +660,8 @@ impl<'a> FdtMut<&'a mut [u8]> {
     ///
     /// # Safety
     ///
-    /// - `data` must be non-null and valid for reading at least 8 initialized
-    ///   bytes (`magic` and `totalsize`).
+    /// - If `data` is non-null, `data` must be valid for reading at least 8
+    ///   initialized bytes (`magic` and `totalsize`).
     /// - If the header contains a valid FDT magic number and `40 <= totalsize
     ///   <= isize::MAX`, the memory region starting at `data` and spanning
     ///   `totalsize` bytes must lie within a single allocated object, be
@@ -672,7 +673,7 @@ impl<'a> FdtMut<&'a mut [u8]> {
     ///
     /// # Errors
     ///
-    /// This function can return the same errors as [`FdtMut::new`].
+    /// This function can return the same errors as [`Fdt::from_raw`].
     ///
     /// # Examples
     ///

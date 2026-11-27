@@ -754,6 +754,15 @@ fn from_raw_with_options_mut_rejects_invalid_headers() {
     .unwrap_err();
     assert_eq!(err.kind, FdtErrorKind::InvalidLength);
 
+    // SAFETY: null pointers are rejected before any dereference.
+    let err = unsafe { FdtMut::from_raw(core::ptr::null_mut()) }.unwrap_err();
+    assert_eq!(err.kind, FdtErrorKind::NullPointer);
+
+    // SAFETY: null pointers are rejected before any dereference.
+    let err = unsafe { FdtMut::from_raw_with_options(core::ptr::null_mut(), FdtOptions::new()) }
+        .unwrap_err();
+    assert_eq!(err.kind, FdtErrorKind::NullPointer);
+
     // 8-byte buffer with bad magic or out-of-range totalsize is rejected
     // without reading 40 bytes.
     let mut bad_magic = [0u8; 8];
