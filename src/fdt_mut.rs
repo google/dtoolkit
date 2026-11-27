@@ -212,12 +212,7 @@ impl<B: FdtBuffer> FdtMut<B> {
     /// Returns the root node of the device tree.
     pub fn root_mut(&mut self) -> FdtNodeMut<'_, B> {
         let root = self.as_read_only().root();
-
-        FdtNodeMut {
-            offset: root.offset,
-            parent_address_space: root.parent_address_space,
-            data: self,
-        }
+        FdtNodeMut::new(self, root.offset, root.parent_address_space)
     }
 
     /// Finds a node by its path.
@@ -239,12 +234,11 @@ impl<B: FdtBuffer> FdtMut<B> {
     /// ```
     pub fn find_node_mut(&mut self, path: &str) -> Option<FdtNodeMut<'_, B>> {
         let node = self.as_read_only().find_node(path)?;
-
-        Some(FdtNodeMut {
-            offset: node.offset,
-            parent_address_space: node.parent_address_space,
-            data: self,
-        })
+        Some(FdtNodeMut::new(
+            self,
+            node.offset,
+            node.parent_address_space,
+        ))
     }
 
     /// Returns a mutable node at the given byte offset relative to the start of
@@ -271,12 +265,11 @@ impl<B: FdtBuffer> FdtMut<B> {
     #[must_use]
     pub fn node_at_offset_mut(&mut self, offset: usize) -> Option<FdtNodeMut<'_, B>> {
         let node = self.as_read_only().node_at_offset(offset)?;
-
-        Some(FdtNodeMut {
-            offset: node.offset,
-            parent_address_space: node.parent_address_space,
-            data: self,
-        })
+        Some(FdtNodeMut::new(
+            self,
+            node.offset,
+            node.parent_address_space,
+        ))
     }
 
     /// Makes room in `dt_struct` and adds `name` to the `dt_strings` block.

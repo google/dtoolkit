@@ -39,6 +39,20 @@ enum PropSearch {
     End(RawCursor),
 }
 
+impl<'a, B: FdtBuffer> FdtNodeMut<'a, B> {
+    pub(crate) const fn new(
+        data: &'a mut FdtMut<B>,
+        offset: u32,
+        parent_address_space: AddressSpaceProperties,
+    ) -> Self {
+        Self {
+            data,
+            offset,
+            parent_address_space,
+        }
+    }
+}
+
 impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// Finds property `name`, or returns the cursor at the end of the property
     /// section.
@@ -51,6 +65,60 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
             }
         }
         PropSearch::End(cursor)
+    }
+
+    fn validate_and_find_property(&self, name: &str) -> Result<PropSearch, FdtMutError> {
+        if !crate::validate::is_valid_property_name(name, false) {
+            return Err(FdtMutError::InvalidPropertyName);
+        }
+        Ok(self.find_raw_property(name))
+    }
+
+    fn insert_property_raw(
+        &mut self,
+        insert_offset: u32,
+        name: &str,
+        val_len: usize,
+    ) -> Result<(RawProperty, usize), FdtMutError> {
+        let padded_val_len_u64 = (val_len as u64)
+            .checked_next_multiple_of(FDT_TAGSIZE as u64)
+            .unwrap_or(u64::MAX);
+        let required_space =
+            padded_val_len_u64.saturating_add(size_of::<FdtPropertyHeader>() as u64);
+
+        let nameoff =
+            self.data
+                .insert_dt_struct_and_string(insert_offset as usize, required_space, name)?;
+        let padded_val_len = Fdt::align_tag_offset(val_len);
+        let val_len_u32 = u32::try_from(val_len).expect("len fits in u32");
+        let raw = RawProperty::new(
+            self.data.as_read_only(),
+            insert_offset,
+            nameoff,
+            val_len_u32,
+        )
+        .expect("buffer was resized to fit property");
+        let data = self.data.data_mut();
+        let header = FdtPropertyHeader::new(val_len_u32, nameoff);
+        data[raw.offset()..raw.value_offset()].copy_from_slice(header.as_bytes());
+        Ok((raw, padded_val_len))
+    }
+
+    fn insert_property<T: ToPropertyValue>(
+        &mut self,
+        insert_offset: u32,
+        name: &str,
+        value: &T,
+    ) -> Result<FdtPropertyMut<'_, B>, FdtMutError> {
+        let val_len = value.property_value_len();
+        let (raw, padded_val_len) = self.insert_property_raw(insert_offset, name, val_len)?;
+        self.data.write_property_value_with_padding(
+            value,
+            val_len,
+            padded_val_len,
+            raw.value_offset(),
+        );
+        Ok(FdtPropertyMut::new(self.data, raw))
     }
 
     /// Returns a mutable property by its name.
@@ -93,11 +161,11 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// ```
     pub fn child_mut(&mut self, name: &str) -> Option<FdtNodeMut<'_, B>> {
         let child = self.as_read_only().child(name)?;
-        Some(FdtNodeMut {
-            offset: child.offset,
-            parent_address_space: child.parent_address_space,
-            data: self.data,
-        })
+        Some(FdtNodeMut::new(
+            self.data,
+            child.offset,
+            child.parent_address_space,
+        ))
     }
 
     /// Adds a new property to this node.
@@ -122,47 +190,10 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         name: &str,
         value: T,
     ) -> Result<FdtPropertyMut<'_, B>, FdtMutError> {
-        if !crate::validate::is_valid_property_name(name, false) {
-            return Err(FdtMutError::InvalidPropertyName);
-        }
-        let PropSearch::End(cursor) = self.find_raw_property(name) else {
+        let PropSearch::End(cursor) = self.validate_and_find_property(name)? else {
             return Err(FdtMutError::DuplicateProperty);
         };
-        let insert_offset = cursor.offset();
-
-        let val_len = value.property_value_len();
-        let padded_val_len_u64 = (val_len as u64)
-            .checked_next_multiple_of(FDT_TAGSIZE as u64)
-            .unwrap_or(u64::MAX);
-        let required_space =
-            padded_val_len_u64.saturating_add(size_of::<FdtPropertyHeader>() as u64);
-
-        let nameoff = self
-            .data
-            .insert_dt_struct_and_string(insert_offset, required_space, name)?;
-        let padded_val_len = Fdt::align_tag_offset(val_len);
-
-        let val_len_u32 = u32::try_from(val_len).expect("len fits in u32");
-        let raw = RawProperty::new(
-            self.data.as_read_only(),
-            cursor.offset_u32(),
-            nameoff,
-            val_len_u32,
-        )
-        .expect("buffer was resized to fit property");
-        let data = self.data.data_mut();
-        let header = FdtPropertyHeader::new(val_len_u32, nameoff);
-        data[insert_offset..insert_offset + size_of::<FdtPropertyHeader>()]
-            .copy_from_slice(header.as_bytes());
-
-        self.data.write_property_value_with_padding(
-            &value,
-            val_len,
-            padded_val_len,
-            raw.value_offset(),
-        );
-
-        Ok(FdtPropertyMut::new(self.data, raw))
+        self.insert_property(cursor.offset_u32(), name, &value)
     }
 
     /// Removes a property from this node by its name.
@@ -263,11 +294,11 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
             .write_to_suffix(slot)
             .expect("slot is large enough");
 
-        Ok(FdtNodeMut {
-            offset: u32::try_from(insert_offset).expect("offset fits in u32"),
+        Ok(FdtNodeMut::new(
+            self.data,
+            u32::try_from(insert_offset).expect("offset fits in u32"),
             parent_address_space,
-            data: self.data,
-        })
+        ))
     }
 
     /// Removes a child node by its name.
@@ -446,11 +477,11 @@ pub(crate) mod private {
         /// Panics if the underlying device tree data is invalid.
         pub fn next(&mut self) -> Option<FdtNodeMut<'_, B>> {
             let offset = self.state.next_child(self.data.as_read_only())?;
-            Some(FdtNodeMut {
+            Some(FdtNodeMut::new(
+                self.data,
                 offset,
-                parent_address_space: self.parent_address_space,
-                data: self.data,
-            })
+                self.parent_address_space,
+            ))
         }
     }
 }
