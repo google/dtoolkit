@@ -141,15 +141,17 @@ impl<'a> OverlayApplier<'a> {
         sym_prop: &DeviceTreeProperty,
     ) -> Result<(), OverlayError> {
         let sym_val = sym_prop.value();
+        let sym_bytes = sym_val.strip_suffix(b"\0").unwrap_or(sym_val);
         let mut new_val_str: Vec<u8> = Vec::new();
 
         for (frag_name, target_path) in fragment_targets {
             // symbols referring to /fragment@.../__overlay__/<node> should be
             // rewritten to just /<node>
-            if let Some(subpath) = sym_val
+            if let Some(subpath) = sym_bytes
                 .strip_prefix(b"/")
                 .and_then(|s| s.strip_prefix(frag_name.as_bytes()))
                 .and_then(|s| s.strip_prefix(b"/__overlay__"))
+                .filter(|s| s.is_empty() || s.starts_with(b"/"))
             {
                 if target_path == "/" {
                     if subpath.is_empty() {
@@ -783,5 +785,48 @@ mod tests {
         assert_eq!(node_ph, 6);
         assert_ne!(bar_ph, node_ph);
         assert_eq!(node_ref, bar_ph);
+    }
+
+    #[test]
+    fn rewrite_symbol_handles_root_target_and_boundary() {
+        let targets = vec![("fragment@0".to_string(), "/".to_string())];
+        let mut base_symbols = DeviceTreeNode::new(NODE_SYMBOLS).unwrap();
+
+        let root_sym =
+            DeviceTreeProperty::new("root_sym", b"/fragment@0/__overlay__\0".to_vec()).unwrap();
+        OverlayApplier::rewrite_symbol(&targets, &mut base_symbols, &root_sym).unwrap();
+        assert_eq!(
+            base_symbols
+                .property("root_sym")
+                .unwrap()
+                .value_as::<&str>()
+                .unwrap(),
+            "/"
+        );
+
+        let child_sym =
+            DeviceTreeProperty::new("child_sym", b"/fragment@0/__overlay__/dev\0".to_vec())
+                .unwrap();
+        OverlayApplier::rewrite_symbol(&targets, &mut base_symbols, &child_sym).unwrap();
+        assert_eq!(
+            base_symbols
+                .property("child_sym")
+                .unwrap()
+                .value_as::<&str>()
+                .unwrap(),
+            "/dev"
+        );
+
+        let non_matching =
+            DeviceTreeProperty::new("other", b"/fragment@0/__overlay__extra\0".to_vec()).unwrap();
+        OverlayApplier::rewrite_symbol(&targets, &mut base_symbols, &non_matching).unwrap();
+        assert_eq!(
+            base_symbols
+                .property("other")
+                .unwrap()
+                .value_as::<&str>()
+                .unwrap(),
+            "/fragment@0/__overlay__extra"
+        );
     }
 }
