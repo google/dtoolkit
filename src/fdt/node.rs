@@ -80,7 +80,7 @@ impl<'a> FdtNode<'a> {
     /// the start of the `dt_struct` block.
     ///
     /// This matches the node offset representation used by `libfdt` (where the
-    /// root node `/` is at offset `0`).
+    /// root node `/` is at offset `0` when not preceded by `FDT_NOP` tags).
     ///
     /// # Panics
     ///

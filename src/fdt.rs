@@ -37,7 +37,7 @@ use zerocopy_derive::*;
 pub use self::event::{FdtEvent, FdtEventIter};
 pub use self::node::FdtNode;
 pub use self::property::FdtProperty;
-use self::raw::{RawSubtreeCursor, RawSubtreeEvent};
+use self::raw::{RawCursor, RawSubtreeCursor, RawSubtreeEvent};
 use crate::error::{FdtErrorKind, FdtParseError};
 use crate::memreserve::{MemoryReservation, RawMemoryReservation};
 use crate::{Node, Tree};
@@ -271,7 +271,11 @@ impl<'a> Tree<'a> for Fdt<'a> {
     type Node = FdtNode<'a>;
 
     fn root(self) -> FdtNode<'a> {
-        FdtNode::new(self, self.header().off_dt_struct())
+        let mut cursor = RawCursor::new(self.header().off_dt_struct());
+        cursor
+            .skip_nops_up_to(self, usize::MAX)
+            .expect("Fdt should be valid");
+        FdtNode::new(self, cursor.offset_u32())
     }
 }
 
@@ -602,18 +606,26 @@ impl<'a> Fdt<'a> {
 
         // Validate structure block
         let off_dt_struct = header.off_dt_struct();
-        let offset = off_dt_struct as usize;
+        let struct_end = off_dt_struct as usize + header.size_dt_struct() as usize;
+        let mut start_cursor = RawCursor::new(off_dt_struct);
+        start_cursor.skip_nops_up_to(self, struct_end - off_dt_struct as usize)?;
+        let offset = start_cursor.offset();
         // Check root node
         self.expect_token(offset, FdtToken::BeginNode)?;
 
-        let end_offset = self.validate_structure(off_dt_struct, options)?;
+        let end_offset = self.validate_structure(start_cursor.offset_u32(), options)?;
+        let end_offset_u32 = u32::try_from(end_offset)
+            .map_err(|_| FdtParseError::new(FdtErrorKind::InvalidOffset, end_offset))?;
+        let mut end_cursor = RawCursor::new(end_offset_u32);
+        end_cursor.skip_nops_up_to(self, struct_end.saturating_sub(end_offset))?;
+        let end_offset = end_cursor.offset();
 
         // Check FDT_END
         self.expect_token(end_offset, FdtToken::End)?;
 
         // Validate that the entire structure block fits within what the header
         // declares in `size_dt_struct`.
-        if end_offset + FDT_TAGSIZE > offset + header.size_dt_struct() as usize {
+        if end_offset + FDT_TAGSIZE > struct_end {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("struct block does not contain FDT_END"),
                 offset_of!(FdtHeader, size_dt_struct),
@@ -845,7 +857,7 @@ impl<'a> Fdt<'a> {
     /// `FDT_BEGIN_NODE` tag.
     ///
     /// This offset representation matches `libfdt` node offsets (where the root
-    /// node `/` is at offset `0`).
+    /// node `/` is at offset `0` when not preceded by `FDT_NOP` tags).
     ///
     /// # Performance
     ///
@@ -1576,5 +1588,38 @@ mod tests {
 
         let fdt = Fdt::new(&data).unwrap();
         assert_eq!(fdt.memory_reservations().count(), 0);
+    }
+
+    #[test]
+    fn leading_and_trailing_nops_allowed() {
+        let struct_start = size_of::<FdtHeader>() + size_of::<RawMemoryReservation>();
+        let mut data = FDT_HEADER_OK[..struct_start].to_vec();
+        data.extend_from_slice(&FDT_NOP.to_be_bytes());
+        // BEGIN_NODE, "", END_NODE from FDT_HEADER_OK
+        data.extend_from_slice(&FDT_HEADER_OK[struct_start..struct_start + 3 * FDT_TAGSIZE]);
+        data.extend_from_slice(&FDT_NOP.to_be_bytes());
+        data.extend_from_slice(&FDT_END.to_be_bytes());
+
+        let new_struct_size = u32::try_from(data.len() - struct_start).unwrap();
+        let new_totalsize = u32::try_from(data.len()).unwrap();
+        let (header, _) = FdtHeader::mut_from_prefix(&mut data).unwrap();
+        header.totalsize.set(new_totalsize);
+        header.off_dt_strings.set(new_totalsize);
+        header.size_dt_struct.set(new_struct_size);
+
+        let fdt = Fdt::new(&data).unwrap();
+        assert_eq!(fdt.root().name(), "");
+        assert_eq!(fdt.root().offset(), FDT_TAGSIZE);
+        assert!(fdt.node_at_offset(0).is_none());
+        assert_eq!(fdt.node_at_offset(FDT_TAGSIZE).unwrap().name(), "");
+    }
+
+    #[test]
+    fn string_offset_overflow_rejected() {
+        let fdt = Fdt::new(FDT_HEADER_OK).unwrap();
+        assert_eq!(
+            fdt.string(usize::MAX).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::InvalidLength, usize::MAX)
+        );
     }
 }
