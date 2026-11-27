@@ -25,6 +25,7 @@ pub use self::reg::Reg;
 pub use self::status::Status;
 use crate::error::{PropertyError, StandardError};
 use crate::fdt::DEFAULT_MAX_DEPTH;
+use crate::values::PropEncodedArrayIterator;
 use crate::{FromPropertyValue, Node, Property, Tree};
 
 pub(crate) const DEFAULT_ADDRESS_CELLS: u32 = 2;
@@ -438,19 +439,7 @@ pub trait NodeStandard<'a>: Node<'a> {
     fn ranges(
         self,
     ) -> Result<Option<impl Iterator<Item = Range<'a>> + use<'a, Self>>, PropertyError> {
-        if let Some(property) = self.property("ranges") {
-            Ok(Some(
-                property
-                    .as_prop_encoded_array([
-                        self.address_cells().unwrap_or(DEFAULT_ADDRESS_CELLS) as usize,
-                        self.parent_address_space().address_cells as usize,
-                        self.size_cells().unwrap_or(DEFAULT_SIZE_CELLS) as usize,
-                    ])?
-                    .map(Range::from_cells),
-            ))
-        } else {
-            Ok(None)
-        }
+        node_ranges(self, "ranges")
     }
 
     /// Returns the value of the standard `dma-ranges` property.
@@ -481,20 +470,31 @@ pub trait NodeStandard<'a>: Node<'a> {
     fn dma_ranges(
         self,
     ) -> Result<Option<impl Iterator<Item = Range<'a>> + use<'a, Self>>, PropertyError> {
-        if let Some(property) = self.property("dma-ranges") {
-            Ok(Some(
-                property
-                    .as_prop_encoded_array([
-                        self.address_cells().unwrap_or(DEFAULT_ADDRESS_CELLS) as usize,
-                        self.parent_address_space().address_cells as usize,
-                        self.size_cells().unwrap_or(DEFAULT_SIZE_CELLS) as usize,
-                    ])?
-                    .map(Range::from_cells),
-            ))
-        } else {
-            Ok(None)
-        }
+        node_ranges(self, "dma-ranges")
     }
+}
+
+fn node_ranges<'a, N: Node<'a>>(
+    node: N,
+    prop_name: &str,
+) -> Result<Option<impl Iterator<Item = Range<'a>> + use<'a, N>>, PropertyError> {
+    let Some(property) = node.property(prop_name) else {
+        return Ok(None);
+    };
+    if property.value().is_empty() {
+        return Ok(Some(
+            PropEncodedArrayIterator::empty().map(Range::from_cells),
+        ));
+    }
+    Ok(Some(
+        property
+            .as_prop_encoded_array([
+                node.address_cells().unwrap_or(DEFAULT_ADDRESS_CELLS) as usize,
+                node.parent_address_space().address_cells as usize,
+                node.size_cells().unwrap_or(DEFAULT_SIZE_CELLS) as usize,
+            ])?
+            .map(Range::from_cells),
+    ))
 }
 
 impl<'a, T: Node<'a>> NodeStandard<'a> for T {}

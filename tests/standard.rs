@@ -566,3 +566,28 @@ fn build_memories_and_chosen_dtb() -> Vec<u8> {
     }
     fdt.as_read_only().data().to_vec()
 }
+
+#[test]
+fn empty_ranges_with_zero_cells() {
+    let mut buf = [0u8; 512];
+    let mut fdt_mut = FdtMut::create(buf.as_mut_slice()).unwrap();
+    {
+        let mut root = fdt_mut.root_mut();
+        let mut zero_parent = root.add_child("zero-parent").unwrap();
+        zero_parent.add_property("#address-cells", 0u32).unwrap();
+        zero_parent.add_property("#size-cells", 0u32).unwrap();
+        let mut zero_child = zero_parent.add_child("zero-cells-empty-ranges").unwrap();
+        zero_child.add_property("#address-cells", 0u32).unwrap();
+        zero_child.add_property("#size-cells", 0u32).unwrap();
+        zero_child.add_property("ranges", b"".as_slice()).unwrap();
+        zero_child
+            .add_property("dma-ranges", b"".as_slice())
+            .unwrap();
+    }
+    let fdt = fdt_mut.as_read_only();
+    let zero_bus = fdt
+        .find_node("/zero-parent/zero-cells-empty-ranges")
+        .unwrap();
+    assert_eq!(zero_bus.ranges().unwrap().unwrap().count(), 0);
+    assert_eq!(zero_bus.dma_ranges().unwrap().unwrap().count(), 0);
+}

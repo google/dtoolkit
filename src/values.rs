@@ -75,6 +75,18 @@ impl<'a, const N: usize> PropEncodedArrayIterator<'a, N> {
             fields_cells,
         })
     }
+
+    pub(crate) fn empty() -> Self {
+        #[expect(
+            clippy::chunks_exact_to_as_chunks,
+            reason = "PropEncodedArrayIterator stores runtime-sized ChunksExact"
+        )]
+        let chunks = [].chunks_exact(size_of::<u32>());
+        Self {
+            chunks,
+            fields_cells: [0; N],
+        }
+    }
 }
 
 impl<'a, const N: usize> Iterator for PropEncodedArrayIterator<'a, N> {
