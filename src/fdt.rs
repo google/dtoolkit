@@ -153,6 +153,10 @@ impl FdtPropertyHeader {
     pub(crate) fn nameoff(&self) -> u32 {
         self.nameoff.get()
     }
+
+    pub(crate) fn set_nameoff(&mut self, nameoff: u32) {
+        self.nameoff.set(nameoff);
+    }
 }
 
 /// Configuration options for parsing and validating an [`Fdt`].

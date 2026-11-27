@@ -18,9 +18,11 @@ use zerocopy::FromBytes;
 #[allow(dead_code, reason = "helpers are shared with tests/fdt.rs")]
 mod common;
 
-use common::{FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, build_dtb, push_token};
+use common::{
+    FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, build_dtb, push_begin_node, push_prop, push_token,
+};
 #[cfg(feature = "alloc")]
-use common::{FDT_NOP, FDT_TAGSIZE, push_begin_node, push_prop};
+use common::{FDT_NOP, FDT_TAGSIZE};
 
 fn dtb_in_array<const N: usize>(dtb: &[u8]) -> [u8; N] {
     let mut buf = [0u8; N];
@@ -708,7 +710,10 @@ fn compact_unchecked_without_fdt_end() {
         let orig = dtb.len();
         let mut fdt = FdtMut::new_unchecked(dtb);
         fdt.compact();
-        assert_eq!(fdt.as_read_only().data().len(), orig - nops * FDT_TAGSIZE);
+        assert_eq!(
+            fdt.as_read_only().data().len(),
+            orig - nops * FDT_TAGSIZE - b"trailing\0".len()
+        );
     }
 }
 
@@ -2431,6 +2436,144 @@ fn compact_reclaims_memreserve_gap() {
         ro.root().property("kept").unwrap().value_as::<&str>(),
         Ok("ok")
     );
+}
+
+#[test]
+fn compact_gc_dead_strings() {
+    let mut buf = [0u8; EMPTY_FDT_SIZE + 256];
+    let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+    {
+        let mut root = fdt.root_mut();
+        root.add_property("dead-only-name", 1u32).unwrap();
+        root.add_property("shared-name", 2u32).unwrap();
+        let mut child = root.add_child("child").unwrap();
+        child.add_property("shared-name", 3u32).unwrap();
+        child.add_property("kept-after-dead", "ok").unwrap();
+    }
+    let strings_before = read_header_field(fdt.as_read_only().data(), HeaderField::SizeDtStrings);
+
+    fdt.root_mut().remove_property("dead-only-name");
+    fdt.root_mut().remove_property("shared-name");
+    fdt.compact();
+
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    let strings_after = read_header_field(ro.data(), HeaderField::SizeDtStrings);
+    assert_eq!(
+        strings_before - strings_after,
+        u32::try_from(b"dead-only-name\0".len()).unwrap()
+    );
+    let child = ro.find_node("/child").unwrap();
+    assert_eq!(
+        child.property("shared-name").unwrap().value_as::<u32>(),
+        Ok(3)
+    );
+    assert_eq!(
+        child
+            .property("kept-after-dead")
+            .unwrap()
+            .value_as::<&str>(),
+        Ok("ok")
+    );
+}
+
+#[test]
+fn compact_gc_preserves_suffix_shared_strings() {
+    // dtc pattern: "cells" pointing inside "#address-cells\0" survives when
+    // "#address-cells" is removed
+    let strings = b"dead-first\0#address-cells\0tail-prop\0";
+    let addr_cells_off = u32::try_from(b"dead-first\0".len()).unwrap();
+    let cells_suffix_off = addr_cells_off + u32::try_from(b"#address-".len()).unwrap();
+    let tail_off = addr_cells_off + u32::try_from(b"#address-cells\0".len()).unwrap();
+
+    let mut s = Vec::new();
+    push_begin_node(&mut s, "");
+    push_prop(&mut s, addr_cells_off, &2u32.to_be_bytes());
+    push_prop(&mut s, cells_suffix_off, &99u32.to_be_bytes());
+    push_prop(&mut s, tail_off, &7u32.to_be_bytes());
+    push_token(&mut s, FDT_END_NODE);
+    push_token(&mut s, FDT_END);
+
+    let mut dtb = build_dtb(&s, strings);
+    let mut fdt = FdtMut::new(dtb.as_mut_slice()).unwrap();
+    assert!(fdt.root_mut().remove_property("#address-cells"));
+    fdt.compact();
+
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert!(ro.root().property("#address-cells").is_none());
+    assert_eq!(
+        ro.root().property("cells").unwrap().value_as::<u32>(),
+        Ok(99)
+    );
+    assert_eq!(
+        ro.root().property("tail-prop").unwrap().value_as::<u32>(),
+        Ok(7)
+    );
+    assert_eq!(
+        read_header_field(ro.data(), HeaderField::SizeDtStrings),
+        u32::try_from(b"cells\0tail-prop\0".len()).unwrap()
+    );
+}
+
+#[test]
+fn compact_gc_dead_strings_spans_multiple_4k_windows_and_oversized_entries() {
+    let mut big_strings = Vec::new();
+    let mut big_struct = Vec::new();
+    push_begin_node(&mut big_struct, "");
+    let mut live_names = Vec::new();
+
+    // include >4 KiB dead and live entries (wider than one marking window)
+    big_strings.extend(core::iter::repeat_n(b'x', 4100));
+    big_strings.push(0);
+    let long_live = "y".repeat(4100);
+    let long_live_off = u32::try_from(big_strings.len()).unwrap();
+    big_strings.extend_from_slice(long_live.as_bytes());
+    big_strings.push(0);
+    push_prop(&mut big_struct, long_live_off, &999u32.to_be_bytes());
+    live_names.push((long_live, 999));
+
+    // add ~5.3 KiB of dead + live + suffix-shared entries so normal windowed
+    // compaction spans two 4 KiB windows with entries crossing the boundary
+    let dead_pad = "d".repeat(500);
+    for i in 0..10u32 {
+        let dead = format!("dead-{i:02}-{dead_pad}\0");
+        big_strings.extend_from_slice(dead.as_bytes());
+        let live_off = u32::try_from(big_strings.len()).unwrap();
+        let live = format!("prefix-live-prop-{i:02}");
+        big_strings.extend_from_slice(live.as_bytes());
+        big_strings.push(0);
+        push_prop(&mut big_struct, live_off, &i.to_be_bytes());
+        live_names.push((live, i));
+        if i % 3 == 0 {
+            let suffix_off = live_off + u32::try_from("prefix-".len()).unwrap();
+            let suffix_val = 10_000 + i;
+            push_prop(&mut big_struct, suffix_off, &suffix_val.to_be_bytes());
+            live_names.push((format!("live-prop-{i:02}"), suffix_val));
+        }
+    }
+    push_token(&mut big_struct, FDT_END_NODE);
+    push_token(&mut big_struct, FDT_END);
+
+    let mut big_dtb = build_dtb(&big_struct, &big_strings);
+    let mut big_fdt = FdtMut::new(big_dtb.as_mut_slice()).unwrap();
+    big_fdt.compact();
+
+    let ro = Fdt::new(big_fdt.as_read_only().data()).unwrap();
+    // suffix-shared entries do not add extra bytes to dt_strings
+    let expected_str_size: usize = live_names
+        .iter()
+        .filter(|(n, _)| !n.starts_with("live-prop-"))
+        .map(|(n, _)| n.len() + 1)
+        .sum();
+    assert_eq!(
+        read_header_field(ro.data(), HeaderField::SizeDtStrings) as usize,
+        expected_str_size
+    );
+    let actual: Vec<_> = ro
+        .root()
+        .properties()
+        .map(|p| (p.name().to_owned(), p.value_as::<u32>().unwrap()))
+        .collect();
+    assert_eq!(actual, live_names);
 }
 
 struct CountingBuffer<B> {

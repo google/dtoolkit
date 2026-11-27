@@ -148,10 +148,29 @@ mod traverse {
 }
 
 mod mutate {
+    use std::sync::LazyLock;
+
     use divan::counter::BytesCount;
     use divan::{Bencher, black_box};
     use dtoolkit::fdt_mut::FdtMut;
     use dtoolkit_benchmarks::{FixtureKind, fixture};
+
+    static MANY_STRINGS_DTB: LazyLock<Vec<u8>> = LazyLock::new(|| {
+        const DISTINCT_NAMES: u32 = 2_000;
+        let mut fdt = FdtMut::create(Vec::new()).expect("empty FDT creation should succeed");
+        {
+            let mut root = fdt.root_mut();
+            for i in 0..DISTINCT_NAMES {
+                let name = format!("vendor,prop-{i:04}");
+                root.add_property(&name, i).expect("add property");
+            }
+            for i in (0..DISTINCT_NAMES).step_by(2) {
+                let name = format!("vendor,prop-{i:04}");
+                root.remove_property(&name);
+            }
+        }
+        fdt.into_inner()
+    });
 
     #[divan::bench(args = FixtureKind::ALL)]
     fn set_value_same_size(bencher: Bencher, kind: FixtureKind) {
@@ -222,6 +241,19 @@ mod mutate {
         bencher
             .counter(BytesCount::of_slice(&fx.fragmented_dtb))
             .with_inputs(|| fx.fragmented_dtb.clone())
+            .bench_local_values(|buf| {
+                let mut fdt = FdtMut::new_unchecked(buf);
+                fdt.compact();
+                fdt
+            });
+    }
+
+    #[divan::bench]
+    fn compact_many_strings(bencher: Bencher) {
+        let dtb = &*MANY_STRINGS_DTB;
+        bencher
+            .counter(BytesCount::of_slice(dtb))
+            .with_inputs(|| dtb.clone())
             .bench_local_values(|buf| {
                 let mut fdt = FdtMut::new_unchecked(buf);
                 fdt.compact();

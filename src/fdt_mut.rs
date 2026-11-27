@@ -24,10 +24,10 @@ pub use property::FdtPropertyMut;
 use zerocopy::{FromBytes, IntoBytes, big_endian};
 
 use crate::error::{BufferError, FdtParseError};
-use crate::fdt::raw::{RawCursor, RawFdtEvent};
+use crate::fdt::raw::{RawCursor, RawFdtEvent, RawProperty};
 use crate::fdt::{
     FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_LAST_COMP_VERSION, FDT_MAGIC, FDT_NOP, FDT_TAGSIZE,
-    FDT_VERSION, Fdt, FdtHeader, FdtOptions,
+    FDT_VERSION, Fdt, FdtHeader, FdtOptions, FdtPropertyHeader,
 };
 use crate::memreserve::{MemoryReservation, RawMemoryReservation};
 use crate::{ToPropertyValue, Tree};
@@ -38,6 +38,84 @@ const EMPTY_FDT_STRUCT_SIZE: usize = size_of_val(&EMPTY_FDT_TOKENS);
 
 /// Size in bytes of an empty FDT blob created by [`FdtMut::create`].
 pub const EMPTY_FDT_SIZE: usize = EMPTY_FDT_STRUCT_OFFSET + EMPTY_FDT_STRUCT_SIZE;
+
+const STRING_BITMAP_WORDS: usize = 64;
+const STRING_BITMAP_WORD_BITS: usize = u64::BITS as usize;
+const STRING_WINDOW_BYTES: usize = STRING_BITMAP_WORDS * STRING_BITMAP_WORD_BITS;
+
+/// 4 KiB (`512` B stack) window bitmap used during in-place `dt_strings` GC.
+struct StringWindowBitmap {
+    words: [u64; STRING_BITMAP_WORDS],
+}
+
+impl StringWindowBitmap {
+    const fn new() -> Self {
+        Self {
+            words: [0; STRING_BITMAP_WORDS],
+        }
+    }
+
+    const fn word_mask(lo: usize, hi: usize, word_idx: usize) -> u64 {
+        let first_word = lo / STRING_BITMAP_WORD_BITS;
+        let last_word = (hi - 1) / STRING_BITMAP_WORD_BITS;
+        let mut mask = !0u64;
+        if word_idx == first_word {
+            mask &= !0u64 << (lo % STRING_BITMAP_WORD_BITS);
+        }
+        let hi_rem = hi % STRING_BITMAP_WORD_BITS;
+        if word_idx == last_word && hi_rem != 0 {
+            mask &= (1u64 << hi_rem) - 1;
+        }
+        mask
+    }
+
+    fn set(&mut self, bit: usize) {
+        self.words[bit / STRING_BITMAP_WORD_BITS] |= 1u64 << (bit % STRING_BITMAP_WORD_BITS);
+    }
+
+    fn first_set_in(&self, lo: usize, hi: usize) -> Option<usize> {
+        if lo >= hi {
+            return None;
+        }
+        let first_word = lo / STRING_BITMAP_WORD_BITS;
+        let last_word = (hi - 1) / STRING_BITMAP_WORD_BITS;
+        for (idx, &raw) in self.words[first_word..=last_word].iter().enumerate() {
+            let word_idx = first_word + idx;
+            let w = raw & Self::word_mask(lo, hi, word_idx);
+            if w != 0 {
+                return Some(word_idx * STRING_BITMAP_WORD_BITS + w.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+
+    fn set_range(&mut self, lo: usize, hi: usize) {
+        if lo >= hi {
+            return;
+        }
+        let first_word = lo / STRING_BITMAP_WORD_BITS;
+        let last_word = (hi - 1) / STRING_BITMAP_WORD_BITS;
+        for (idx, word) in self.words[first_word..=last_word].iter_mut().enumerate() {
+            *word |= Self::word_mask(lo, hi, first_word + idx);
+        }
+    }
+
+    fn prefix_counts(&self) -> [u16; STRING_BITMAP_WORDS] {
+        let mut prefix = [0u16; STRING_BITMAP_WORDS];
+        let mut acc = 0u16;
+        for (dst, &w) in prefix.iter_mut().zip(&self.words) {
+            *dst = acc;
+            acc += u16::try_from(w.count_ones()).expect("popcount fits in u16");
+        }
+        prefix
+    }
+
+    fn kept_before(&self, prefix: &[u16; STRING_BITMAP_WORDS], bit: usize) -> usize {
+        let word = bit / STRING_BITMAP_WORD_BITS;
+        let rem = bit % STRING_BITMAP_WORD_BITS;
+        usize::from(prefix[word]) + (self.words[word] & ((1u64 << rem) - 1)).count_ones() as usize
+    }
+}
 
 const EMPTY_FDT_HEADER: FdtHeader = {
     const fn to_u32(val: usize) -> big_endian::U32 {
@@ -555,14 +633,23 @@ impl<B: FdtBuffer> FdtMut<B> {
     }
 
     /// Compacts the device tree by removing all `NOP` tags, unused memory
-    /// reservation padding, inter-block gaps, and trailing slack.
+    /// reservation padding, unreferenced strings in `dt_strings`, inter-block
+    /// gaps, and trailing slack.
     ///
     /// Shifts the structure block flush against the memory reservation
-    /// terminator, moves the strings block immediately after it, and truncates
-    /// the underlying buffer to the new total size.
+    /// terminator, garbage-collects dead entries from the strings block in
+    /// place without allocating, and truncates the underlying buffer to the new
+    /// total size.
     ///
     /// If there is any data stored in the free space after the strings block,
     /// it will be lost.
+    ///
+    /// # Performance
+    ///
+    /// Runs without heap allocation in
+    /// `O(size_dt_struct * ceil(size_dt_strings / 4096))` time using a 4 KiB
+    /// stack-allocated marking window (one `dt_struct` walk per window when
+    /// strings do not move, two when they do).
     ///
     /// # Panics
     ///
@@ -626,40 +713,193 @@ impl<B: FdtBuffer> FdtMut<B> {
         self.copy_compacted_run(run_start, cursor.offset(), &mut write_offset);
 
         let new_size_dt_struct = write_offset - new_off_dt_struct;
-        let new_totalsize = write_offset + size_dt_strings;
+        if new_off_dt_struct != off_dt_struct || new_size_dt_struct != size_dt_struct {
+            let header = self.header_mut();
+            header
+                .off_dt_struct
+                .set(u32::try_from(new_off_dt_struct).expect("struct offset should fit in u32"));
+            header
+                .size_dt_struct
+                .set(u32::try_from(new_size_dt_struct).expect("struct size should fit in u32"));
+        }
+
+        let new_size_dt_strings = self.compact_strings(
+            new_off_dt_struct,
+            write_offset,
+            off_dt_strings,
+            size_dt_strings,
+        );
+        let new_totalsize = write_offset + new_size_dt_strings;
 
         if new_off_dt_struct == off_dt_struct
             && new_size_dt_struct == size_dt_struct
             && off_dt_strings == write_offset
+            && new_size_dt_strings == size_dt_strings
             && self.data.data().len() == new_totalsize
         {
             return;
         }
 
-        if off_dt_strings != write_offset {
-            let strings_start = off_dt_strings;
-            let strings_end = strings_start + size_dt_strings;
-
-            self.data
-                .data_mut()
-                .copy_within(strings_start..strings_end, write_offset);
-        }
-
         let header = self.header_mut();
-        header
-            .off_dt_struct
-            .set(u32::try_from(new_off_dt_struct).expect("struct offset should fit in u32"));
-        header
-            .size_dt_struct
-            .set(u32::try_from(new_size_dt_struct).expect("struct size should fit in u32"));
         header
             .off_dt_strings
             .set(u32::try_from(write_offset).expect("strings offset should fit in u32"));
+        header
+            .size_dt_strings
+            .set(u32::try_from(new_size_dt_strings).expect("strings size should fit in u32"));
 
         let new_totalsize_u32 =
             u32::try_from(new_totalsize).expect("new totalsize should fit in u32");
         self.set_blob_len(new_totalsize_u32)
             .expect("shrinking is infallible");
+    }
+
+    /// Garbage-collects unreferenced entries in `dt_strings` in place,
+    /// preserving suffix-shared string references without heap allocation.
+    fn compact_strings(
+        &mut self,
+        struct_start: usize,
+        struct_end: usize,
+        old_off_dt_strings: usize,
+        size_dt_strings: usize,
+    ) -> usize {
+        let mut str_write_off = 0usize;
+        let mut win_start = 0usize;
+
+        while win_start < size_dt_strings {
+            let tail = &self.data.data()
+                [old_off_dt_strings + win_start..old_off_dt_strings + size_dt_strings];
+            let max_in_window = tail.len().min(STRING_WINDOW_BYTES);
+            let win_end =
+                if let Some(last_nul) = tail[..max_in_window].iter().rposition(|&b| b == 0) {
+                    win_start + last_nul + 1
+                } else if let Some(first_nul) = tail.iter().position(|&b| b == 0) {
+                    // single entry wider than the 4 KiB marking window
+                    win_start + first_nul + 1
+                } else {
+                    break;
+                };
+
+            let win_write_start = str_write_off;
+            if win_end - win_start <= STRING_WINDOW_BYTES {
+                let mut bitmap = StringWindowBitmap::new();
+                self.visit_props_mut(struct_start, struct_end, |prop| {
+                    let off = prop.nameoff() as usize;
+                    if (win_start..win_end).contains(&off) {
+                        bitmap.set(off - win_start);
+                    }
+                    None
+                });
+
+                let mut entry_start = win_start;
+                while entry_start < win_end {
+                    let entry_tail = &self.data.data()
+                        [old_off_dt_strings + entry_start..old_off_dt_strings + win_end];
+                    let nul_pos = entry_tail
+                        .iter()
+                        .position(|&b| b == 0)
+                        .expect("window ends on NUL");
+                    let entry_end = entry_start + nul_pos + 1;
+
+                    if let Some(min_rel) =
+                        bitmap.first_set_in(entry_start - win_start, entry_end - win_start)
+                    {
+                        let min_ref = win_start + min_rel;
+                        // bits below min_rel are already zero, so filling
+                        // min_rel..entry_end converts refs into the kept-byte
+                        // bitmap in place
+                        bitmap.set_range(min_rel, entry_end - win_start);
+                        str_write_off += self.copy_live_string_span(
+                            old_off_dt_strings + min_ref,
+                            struct_end + str_write_off,
+                            entry_end - min_ref,
+                        );
+                    }
+                    entry_start = entry_end;
+                }
+
+                let any_live = str_write_off > win_write_start;
+                let any_moved = win_write_start != win_start || str_write_off != win_end;
+                if any_live && any_moved {
+                    let prefix = bitmap.prefix_counts();
+                    self.visit_props_mut(struct_start, struct_end, |prop| {
+                        let off = prop.nameoff() as usize;
+                        (win_start..win_end).contains(&off).then(|| {
+                            let new_off =
+                                win_write_start + bitmap.kept_before(&prefix, off - win_start);
+                            u32::try_from(new_off).expect("string offset fits in u32")
+                        })
+                    });
+                }
+            } else {
+                let mut min_ref = None;
+                self.visit_props_mut(struct_start, struct_end, |prop| {
+                    let off = prop.nameoff() as usize;
+                    if (win_start..win_end).contains(&off) {
+                        min_ref = Some(min_ref.map_or(off, |cur: usize| cur.min(off)));
+                    }
+                    None
+                });
+
+                if let Some(min_ref) = min_ref {
+                    let live_len = self.copy_live_string_span(
+                        old_off_dt_strings + min_ref,
+                        struct_end + str_write_off,
+                        win_end - min_ref,
+                    );
+                    if str_write_off != min_ref {
+                        let delta =
+                            u32::try_from(min_ref - str_write_off).expect("delta fits in u32");
+                        let range = u32::try_from(min_ref).expect("offset fits in u32")
+                            ..u32::try_from(win_end).expect("offset fits in u32");
+                        self.visit_props_mut(struct_start, struct_end, |prop| {
+                            let off = prop.nameoff();
+                            range.contains(&off).then(|| off - delta)
+                        });
+                    }
+                    str_write_off += live_len;
+                }
+            }
+
+            win_start = win_end;
+        }
+
+        str_write_off
+    }
+
+    fn copy_live_string_span(&mut self, src: usize, dst: usize, live_len: usize) -> usize {
+        debug_assert!(dst <= src);
+        if dst != src {
+            self.data.data_mut().copy_within(src..src + live_len, dst);
+        }
+        live_len
+    }
+
+    /// Walks every property in `struct_start..struct_end`; whenever `f` returns
+    /// `Some(new_off)`, rewrites that property's `nameoff` in place.
+    fn visit_props_mut(
+        &mut self,
+        struct_start: usize,
+        struct_end: usize,
+        mut f: impl FnMut(RawProperty) -> Option<u32>,
+    ) {
+        let mut cursor =
+            RawCursor::new(u32::try_from(struct_start).expect("struct offset fits in u32"));
+        while cursor.offset() < struct_end {
+            match cursor.next(self.as_read_only()).expect("valid FDT token") {
+                RawFdtEvent::Property(prop) => {
+                    if let Some(new_off) = f(prop) {
+                        let (header, _) = FdtPropertyHeader::mut_from_prefix(
+                            &mut self.data.data_mut()[prop.offset()..],
+                        )
+                        .expect("Fdt should be valid");
+                        header.set_nameoff(new_off);
+                    }
+                }
+                RawFdtEvent::End(_) => break,
+                RawFdtEvent::BeginNode(_) | RawFdtEvent::EndNode(_) => {}
+            }
+        }
     }
 
     /// Expands `totalsize` and the active buffer length to the full spare
