@@ -223,6 +223,98 @@ impl ToPropertyValue for Vec<u8> {
     }
 }
 
+impl<'a> FromPropertyValue<'a> for u8 {
+    fn from_property_value(value: &'a [u8]) -> Result<Self, PropertyError> {
+        match value {
+            [b] => Ok(*b),
+            _ => Err(PropertyError::InvalidLength),
+        }
+    }
+}
+
+impl ToPropertyValue for u8 {
+    fn property_value_len(&self) -> usize {
+        size_of::<u8>()
+    }
+
+    fn write_property_value(&self, buffer: &mut [u8]) {
+        buffer.copy_from_slice(&[*self]);
+    }
+}
+
+impl<'a> FromPropertyValue<'a> for u16 {
+    fn from_property_value(value: &'a [u8]) -> Result<Self, PropertyError> {
+        value
+            .try_into()
+            .map(u16::from_be_bytes)
+            .map_err(|_| PropertyError::InvalidLength)
+    }
+}
+
+impl ToPropertyValue for u16 {
+    fn property_value_len(&self) -> usize {
+        size_of::<u16>()
+    }
+
+    fn write_property_value(&self, buffer: &mut [u8]) {
+        buffer.copy_from_slice(&self.to_be_bytes());
+    }
+}
+
+impl ToPropertyValue for [u16] {
+    fn property_value_len(&self) -> usize {
+        size_of_val(self)
+    }
+
+    fn write_property_value(&self, buffer: &mut [u8]) {
+        assert_eq!(buffer.len(), self.property_value_len());
+        let (chunks, _) = buffer.as_chunks_mut::<{ size_of::<u16>() }>();
+        for (chunk, val) in chunks.iter_mut().zip(self) {
+            *chunk = val.to_be_bytes();
+        }
+    }
+}
+
+impl<'a, const N: usize> FromPropertyValue<'a> for [u16; N] {
+    fn from_property_value(value: &'a [u8]) -> Result<Self, PropertyError> {
+        let words = <[big_endian::U16] as FromBytes>::ref_from_bytes(value)
+            .map_err(|_| PropertyError::InvalidLength)?;
+        let arr: &[big_endian::U16; N] =
+            words.try_into().map_err(|_| PropertyError::InvalidLength)?;
+        Ok(arr.map(big_endian::U16::get))
+    }
+}
+
+impl<const N: usize> ToPropertyValue for [u16; N] {
+    fn property_value_len(&self) -> usize {
+        self.as_slice().property_value_len()
+    }
+
+    fn write_property_value(&self, buffer: &mut [u8]) {
+        self.as_slice().write_property_value(buffer);
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<'a> FromPropertyValue<'a> for Vec<u16> {
+    fn from_property_value(value: &'a [u8]) -> Result<Self, PropertyError> {
+        let words = <[big_endian::U16] as FromBytes>::ref_from_bytes(value)
+            .map_err(|_| PropertyError::InvalidLength)?;
+        Ok(words.iter().map(|w| w.get()).collect())
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl ToPropertyValue for Vec<u16> {
+    fn property_value_len(&self) -> usize {
+        self.as_slice().property_value_len()
+    }
+
+    fn write_property_value(&self, buffer: &mut [u8]) {
+        self.as_slice().write_property_value(buffer);
+    }
+}
+
 impl<'a> FromPropertyValue<'a> for u32 {
     fn from_property_value(value: &'a [u8]) -> Result<Self, PropertyError> {
         value
@@ -771,6 +863,65 @@ mod tests {
         let decoded_cells = Cells::from_property_value(&cells_buf).unwrap();
         assert_eq!(decoded_cells, cells);
         assert_eq!(cells.to_int::<u64>(), Ok(0x10_0000_0020));
+    }
+
+    #[test]
+    fn u8_scalar_conversions() {
+        let mut b1 = [0u8; 1];
+        0xabu8.write_property_value(&mut b1);
+        assert_eq!(b1, [0xab]);
+        assert_eq!(u8::from_property_value(&b1), Ok(0xab));
+        assert_eq!(
+            u8::from_property_value(&[]),
+            Err(PropertyError::InvalidLength)
+        );
+        assert_eq!(
+            u8::from_property_value(&[1, 2]),
+            Err(PropertyError::InvalidLength)
+        );
+    }
+
+    #[test]
+    fn u16_scalar_conversions() {
+        let mut b2 = [0u8; 2];
+        0x1234u16.write_property_value(&mut b2);
+        assert_eq!(b2, [0x12, 0x34]);
+        assert_eq!(u16::from_property_value(&b2), Ok(0x1234));
+        assert_eq!(
+            u16::from_property_value(&[1]),
+            Err(PropertyError::InvalidLength)
+        );
+        assert_eq!(
+            u16::from_property_value(&[1, 2, 3]),
+            Err(PropertyError::InvalidLength)
+        );
+    }
+
+    #[test]
+    fn u16_array_conversions() {
+        let u16_arr = [0x0102u16, 0x0304];
+        assert_eq!(u16_arr.property_value_len(), 4);
+        let mut b4 = [0u8; 4];
+        u16_arr.write_property_value(&mut b4);
+        assert_eq!(b4, [0x01, 0x02, 0x03, 0x04]);
+        assert_eq!(<[u16; 2]>::from_property_value(&b4), Ok(u16_arr));
+        assert_eq!(
+            <[u16; 2]>::from_property_value(&[0x01, 0x02, 0x03]),
+            Err(PropertyError::InvalidLength)
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn vec_u16_conversions() {
+        let v = alloc::vec![0x1122u16, 0x3344];
+        let mut vb = [0u8; 4];
+        v.write_property_value(&mut vb);
+        assert_eq!(Vec::<u16>::from_property_value(&vb), Ok(v));
+        assert_eq!(
+            Vec::<u16>::from_property_value(&[1, 2, 3]),
+            Err(PropertyError::InvalidLength)
+        );
     }
 
     #[cfg(feature = "alloc")]
