@@ -13,7 +13,7 @@ use core::mem::size_of;
 
 use zerocopy::FromBytes;
 
-use super::{FDT_TAGSIZE, Fdt, FdtPropertyHeader, FdtToken, NameValidation};
+use super::{FDT_TAGSIZE, Fdt, FdtPropertyHeader, FdtToken};
 use crate::Property;
 use crate::util::write_indent;
 
@@ -160,7 +160,7 @@ impl InnerPropIter {
         // advance past the property unless it was removed or iteration ended
         if fdt.read_token(*offset).expect("Fdt should be valid") == FdtToken::Prop {
             *offset = fdt
-                .next_property_offset(*offset, NameValidation::Skip)
+                .next_property_offset(*offset)
                 .expect("Fdt should be valid");
         }
         Self::find_property(fdt, offset)
