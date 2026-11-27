@@ -2328,6 +2328,87 @@ fn set_name_errors_leave_blob_unchanged() {
     assert_eq!(fdt_tight.as_read_only().data(), dtb);
 }
 
+#[test]
+fn add_memory_reservation_appends_entries_and_preserves_tree() {
+    use dtoolkit::memreserve::MemoryReservation;
+
+    let mut buf = [0u8; EMPTY_FDT_SIZE + 128];
+    let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+    fdt.root_mut().add_property("model", "rsv-test").unwrap();
+
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    let r1 = MemoryReservation::new(0x8000, 0x1000).unwrap();
+    let r2 = MemoryReservation::new(0x9000, 0x4000).unwrap();
+
+    fdt.add_memory_reservation(r0).unwrap();
+    fdt.add_memory_reservation(r1).unwrap();
+    fdt.add_memory_reservation(r2).unwrap();
+
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(
+        ro.memory_reservations().collect::<Vec<_>>(),
+        vec![r0, r1, r2]
+    );
+    assert_eq!(
+        ro.root()
+            .property("model")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "rsv-test"
+    );
+}
+
+#[test]
+fn remove_memory_reservation_shifts_entries_and_reuses_padding() {
+    use dtoolkit::memreserve::MemoryReservation;
+
+    let mut buf = [0u8; EMPTY_FDT_SIZE + 128];
+    let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    let r1 = MemoryReservation::new(0x8000, 0x1000).unwrap();
+    let r2 = MemoryReservation::new(0x9000, 0x4000).unwrap();
+
+    assert_eq!(fdt.remove_memory_reservation(0), None);
+    fdt.add_memory_reservation(r0).unwrap();
+    fdt.add_memory_reservation(r1).unwrap();
+    fdt.add_memory_reservation(r2).unwrap();
+
+    // removing a middle entry preserves node offsets and allows O(1) slot reuse
+    let len_before_remove = fdt.as_read_only().data().len();
+    assert_eq!(fdt.remove_memory_reservation(1), Some(r1));
+    assert_eq!(fdt.remove_memory_reservation(2), None);
+    assert_eq!(
+        fdt.as_read_only().memory_reservations().collect::<Vec<_>>(),
+        vec![r0, r2]
+    );
+
+    let r3 = MemoryReservation::new(0xa000, 0x500).unwrap();
+    fdt.add_memory_reservation(r3).unwrap();
+    assert_eq!(fdt.as_read_only().data().len(), len_before_remove);
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(
+        ro.memory_reservations().collect::<Vec<_>>(),
+        vec![r0, r2, r3]
+    );
+}
+
+#[test]
+fn add_memory_reservation_out_of_space_leaves_blob_unchanged() {
+    use dtoolkit::memreserve::MemoryReservation;
+
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    let mut tight = [0u8; EMPTY_FDT_SIZE];
+    let mut fdt_tight = FdtMut::create(tight.as_mut_slice()).unwrap();
+    let snapshot = fdt_tight.as_read_only().data().to_vec();
+    assert!(matches!(
+        fdt_tight.add_memory_reservation(r0).unwrap_err(),
+        BufferError::OutOfSpace { .. }
+    ));
+    assert_eq!(fdt_tight.as_read_only().data(), snapshot.as_slice());
+}
+
 struct CountingBuffer<B> {
     inner: B,
     resize_calls: usize,

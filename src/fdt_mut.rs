@@ -29,7 +29,7 @@ use crate::fdt::{
     FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_LAST_COMP_VERSION, FDT_MAGIC, FDT_NOP, FDT_TAGSIZE,
     FDT_VERSION, Fdt, FdtHeader, FdtOptions,
 };
-use crate::memreserve::RawMemoryReservation;
+use crate::memreserve::{MemoryReservation, RawMemoryReservation};
 use crate::{ToPropertyValue, Tree};
 
 const EMPTY_FDT_MEMRSV_OFFSET: usize = size_of::<FdtHeader>();
@@ -189,6 +189,109 @@ impl<B: FdtBuffer> FdtMut<B> {
     /// results.
     pub fn data_mut(&mut self) -> &mut [u8] {
         self.data.data_mut()
+    }
+
+    /// Appends `reservation` to the memory reservation block.
+    ///
+    /// Reuses any spare padding between the terminator and `dt_struct` before
+    /// shifting `dt_struct` and `dt_strings` right by 16 bytes. Leaves the FDT
+    /// unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`BufferError`] if growing the buffer fails or if the
+    /// resulting FDT size exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `FdtMut` was constructed using an `*_unchecked` constructor
+    /// with an invalid FDT blob.
+    pub fn add_memory_reservation(
+        &mut self,
+        reservation: MemoryReservation,
+    ) -> Result<(), BufferError> {
+        const RSV_SIZE: usize = size_of::<RawMemoryReservation>();
+
+        let term_off = self.mem_rsvmap_terminator_offset();
+        let header = self.as_read_only().header();
+        let off_dt_struct = header.off_dt_struct() as usize;
+        let off_dt_strings = header.off_dt_strings() as usize;
+        let size_dt_strings = header.size_dt_strings() as usize;
+
+        if term_off + 2 * RSV_SIZE > off_dt_struct {
+            let strings_end = off_dt_strings + size_dt_strings;
+            let required_size = (strings_end as u64).saturating_add(RSV_SIZE as u64);
+            self.ensure_totalsize(required_size)?;
+
+            self.data
+                .data_mut()
+                .copy_within(off_dt_struct..strings_end, off_dt_struct + RSV_SIZE);
+
+            let rsv_u32 = u32::try_from(RSV_SIZE).expect("reservation size fits in u32");
+            let header = self.header_mut();
+            header
+                .off_dt_struct
+                .set(header.off_dt_struct.get() + rsv_u32);
+            header
+                .off_dt_strings
+                .set(header.off_dt_strings.get() + rsv_u32);
+        }
+
+        let data = self.data.data_mut();
+        data[term_off..term_off + RSV_SIZE].copy_from_slice(reservation.to_raw().as_bytes());
+        data[term_off + RSV_SIZE..term_off + 2 * RSV_SIZE]
+            .copy_from_slice(RawMemoryReservation::TERMINATOR.as_bytes());
+        Ok(())
+    }
+
+    /// Removes and returns the memory reservation at `index`, or `None` if
+    /// `index` is out of bounds.
+    ///
+    /// Shifts subsequent reservation entries left without moving `dt_struct`,
+    /// preserving node offsets; calling [`Self::compact`] or a subsequent
+    /// [`Self::add_memory_reservation`] reclaims or reuses the freed space.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `FdtMut` was constructed using an `*_unchecked` constructor
+    /// with an invalid FDT blob.
+    pub fn remove_memory_reservation(&mut self, index: usize) -> Option<MemoryReservation> {
+        const RSV_SIZE: usize = size_of::<RawMemoryReservation>();
+
+        let off_mem_rsvmap = self.as_read_only().header().off_mem_rsvmap() as usize;
+        let term_off = self.mem_rsvmap_terminator_offset();
+        let count = (term_off - off_mem_rsvmap) / RSV_SIZE;
+        if index >= count {
+            return None;
+        }
+
+        let entry_off = off_mem_rsvmap + index * RSV_SIZE;
+        let (raw, _) = RawMemoryReservation::read_from_prefix(&self.data.data()[entry_off..])
+            .expect("Fdt should be valid");
+        let removed = MemoryReservation::from_raw(raw);
+
+        let data = self.data.data_mut();
+        data.copy_within(entry_off + RSV_SIZE..term_off + RSV_SIZE, entry_off);
+        data[term_off..term_off + RSV_SIZE].fill(0);
+        Some(removed)
+    }
+
+    fn mem_rsvmap_terminator_offset(&self) -> usize {
+        const RSV_SIZE: usize = size_of::<RawMemoryReservation>();
+
+        let header = self.as_read_only().header();
+        let mut offset = header.off_mem_rsvmap() as usize;
+        let end = header.off_dt_struct() as usize;
+        let data = self.data.data();
+        while offset + RSV_SIZE <= end {
+            let (raw, _) = RawMemoryReservation::read_from_prefix(&data[offset..])
+                .expect("Fdt should be valid");
+            if raw == RawMemoryReservation::TERMINATOR {
+                return offset;
+            }
+            offset += RSV_SIZE;
+        }
+        panic!("Fdt should be valid");
     }
 
     /// Returns a read-only view of this FDT.
