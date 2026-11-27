@@ -39,11 +39,11 @@ use zerocopy_derive::*;
 pub use self::event::{FdtEvent, FdtEventIter};
 pub use self::node::FdtNode;
 pub use self::property::FdtProperty;
-use self::raw::{CursorState, RawCursor, RawSubtreeCursor, RawSubtreeEvent};
-use crate::Tree;
+use self::raw::{CursorState, RawCursor, RawProperty, RawSubtreeCursor, RawSubtreeEvent};
 use crate::error::{FdtErrorKind, FdtParseError};
 use crate::memreserve::{MemoryReservation, RawMemoryReservation};
-use crate::standard::AddressSpaceProperties;
+use crate::standard::{AddressSpaceProperties, is_valid_phandle};
+use crate::{FromPropertyValue, Tree};
 
 /// Version of the FDT specification supported by this library.
 pub(crate) const FDT_VERSION: u32 = 17;
@@ -354,6 +354,70 @@ impl AncestorStack {
     }
 }
 
+/// Kind of phandle-defining property on a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhandleKind {
+    /// Standard `phandle` property.
+    Standard,
+    /// Legacy `linux,phandle` property.
+    Legacy,
+}
+
+/// Classifies a property as `phandle` or `linux,phandle` via raw `dt_strings`
+/// bytes without UTF-8 validation.
+pub(crate) fn phandle_kind(fdt: Fdt<'_>, prop: RawProperty) -> Option<PhandleKind> {
+    match fdt
+        .string_bytes(prop.nameoff() as usize)
+        .expect("Fdt should be valid")
+    {
+        b"phandle" => Some(PhandleKind::Standard),
+        b"linux,phandle" => Some(PhandleKind::Legacy),
+        _ => None,
+    }
+}
+
+/// Tracks a node's effective phandle while streaming its properties, enforcing
+/// `phandle` over `linux,phandle` precedence and first-occurrence semantics.
+///
+/// Mirrors [`crate::standard::NodeStandard::phandle`]: if a `phandle` property
+/// is present but malformed or reserved, `linux,phandle` is shadowed and
+/// [`Self::finish`] returns `None`.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct PhandleTracker {
+    saw_standard: bool,
+    standard: Option<u32>,
+    saw_legacy: bool,
+    legacy: Option<u32>,
+}
+
+impl PhandleTracker {
+    pub(crate) fn observe(&mut self, fdt: Fdt<'_>, prop: RawProperty) {
+        match phandle_kind(fdt, prop) {
+            Some(PhandleKind::Standard) if !self.saw_standard => {
+                self.saw_standard = true;
+                self.standard = u32::from_property_value(prop.value(fdt))
+                    .ok()
+                    .filter(|&v| is_valid_phandle(v));
+            }
+            Some(PhandleKind::Legacy) if !self.saw_legacy => {
+                self.saw_legacy = true;
+                self.legacy = u32::from_property_value(prop.value(fdt))
+                    .ok()
+                    .filter(|&v| is_valid_phandle(v));
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) const fn finish(self) -> Option<u32> {
+        if self.saw_standard {
+            self.standard
+        } else {
+            self.legacy
+        }
+    }
+}
+
 impl<'a> Tree<'a> for Fdt<'a> {
     type Node = FdtNode<'a>;
 
@@ -393,6 +457,10 @@ impl<'a> Tree<'a> for Fdt<'a> {
             offset: current_offset,
             parent_address_space,
         })
+    }
+
+    fn find_node_by_phandle_impl(self, phandle: u32) -> Option<FdtNode<'a>> {
+        Self::find_node_by_phandle(self, phandle)
     }
 }
 
@@ -1046,6 +1114,65 @@ impl<'a> Fdt<'a> {
         };
 
         Some(ancestors.node_with_parent(self, target_abs, target_depth))
+    }
+
+    /// Finds the first node in the tree with the given `phandle` (or legacy
+    /// `linux,phandle`) value.
+    ///
+    /// Reserved phandle values `0` and `u32::MAX` always return `None`.
+    ///
+    /// # Performance
+    ///
+    /// Walks the structure block iteratively in a single linear pass using
+    /// constant stack space.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`Fdt`] structure was constructed using
+    /// [`Fdt::new_unchecked`] or [`Fdt::from_raw_unchecked`] and the FDT is not
+    /// valid.
+    #[must_use]
+    pub fn find_node_by_phandle(self, phandle: u32) -> Option<FdtNode<'a>> {
+        if !is_valid_phandle(phandle) {
+            return None;
+        }
+
+        let mut ancestors = AncestorStack::new();
+        let mut cursor = RawSubtreeCursor::new(self.root().offset);
+        let mut in_props = false;
+        let mut current_abs = 0u32;
+        let mut current_depth = 0usize;
+        let mut tracker = PhandleTracker::default();
+
+        while let Some((event, depth)) = cursor.next_event(self).expect("Fdt should be valid") {
+            match event {
+                RawSubtreeEvent::BeginNode(node) => {
+                    if in_props && tracker.finish() == Some(phandle) {
+                        return Some(ancestors.node_with_parent(self, current_abs, current_depth));
+                    }
+                    in_props = true;
+                    current_abs = node.offset_u32();
+                    current_depth = depth;
+                    tracker = PhandleTracker::default();
+                    ancestors.record(depth, current_abs);
+                }
+                RawSubtreeEvent::Property(prop) => tracker.observe(self, prop),
+                RawSubtreeEvent::EndNode => {
+                    if in_props {
+                        in_props = false;
+                        if tracker.finish() == Some(phandle) {
+                            return Some(ancestors.node_with_parent(
+                                self,
+                                current_abs,
+                                current_depth,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        None
     }
 
     fn ancestor_at_depth(self, target_abs: u32, parent_depth: usize) -> u32 {

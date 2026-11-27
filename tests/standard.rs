@@ -7,11 +7,11 @@
 // except according to those terms.
 
 use dtoolkit::error::PropertyError;
-use dtoolkit::fdt::Fdt;
+use dtoolkit::fdt::{Fdt, FdtOptions};
 use dtoolkit::fdt_mut::FdtMut;
 #[cfg(feature = "write")]
 use dtoolkit::model::DeviceTree;
-use dtoolkit::standard::{NodeStandard, TreeStandard};
+use dtoolkit::standard::{AddressSpaceProperties, NodeStandard, TreeStandard};
 use dtoolkit::{Node, Tree};
 
 #[test]
@@ -264,6 +264,61 @@ fn phandle_lookup_fdt() {
     let dtb = build_phandle_dtb();
     let fdt = Fdt::new(&dtb).unwrap();
     check_phandle_lookup(fdt);
+
+    // exercise inherent iterative Fdt::find_node_by_phandle directly,
+    // including root phandle, linux,phandle before phandle, and malformed
+    // shadowing
+    assert_eq!(fdt.find_node_by_phandle(1).unwrap().name(), "");
+    assert_eq!(fdt.find_node_by_phandle(10).unwrap().name(), "both");
+    assert!(fdt.find_node_by_phandle(11).is_none());
+    assert_eq!(fdt.find_node_by_phandle(12).unwrap().name(), "rev-both");
+    assert!(fdt.find_node_by_phandle(13).is_none());
+    assert_eq!(fdt.find_node_by_phandle(20).unwrap().name(), "legacy");
+    assert!(fdt.find_node_by_phandle(25).is_none());
+    assert_eq!(fdt.find_node_by_phandle(30).unwrap().name(), "serial@1000");
+    assert!(fdt.find_node_by_phandle(0).is_none());
+    assert!(fdt.find_node_by_phandle(u32::MAX).is_none());
+}
+
+#[test]
+fn fdt_find_node_by_phandle_deep_tree_iterative() {
+    // depth 68 exceeds the 64-entry ancestor stack and exercises fallback
+    // parent_address_space resolution without recursion
+    const DEPTH: usize = 68;
+    let mut buf = [0u8; 8192];
+    let mut fdt_mut = FdtMut::create(buf.as_mut_slice()).unwrap();
+    let mut path = String::from("/");
+    for level in 0..DEPTH {
+        let mut parent = fdt_mut.find_node_mut(&path).unwrap();
+        let name = format!("n{level}");
+        let mut child = parent.add_child(&name).unwrap();
+        if level == DEPTH - 2 {
+            child.add_property("#address-cells", 1u32).unwrap();
+            child.add_property("#size-cells", 0u32).unwrap();
+        }
+        if level == DEPTH - 1 {
+            child.add_property("phandle", 0x4242u32).unwrap();
+        }
+        if path != "/" {
+            path.push('/');
+        }
+        path.push_str(&name);
+    }
+
+    let fdt = Fdt::with_options(
+        fdt_mut.as_read_only().data(),
+        FdtOptions::new().max_depth(128),
+    )
+    .unwrap();
+    let leaf = fdt.find_node_by_phandle(0x4242).unwrap();
+    assert_eq!(leaf.name(), format!("n{}", DEPTH - 1));
+    assert_eq!(
+        leaf.parent_address_space(),
+        AddressSpaceProperties {
+            address_cells: 1,
+            size_cells: 0,
+        }
+    );
 }
 
 #[cfg(feature = "write")]
@@ -301,11 +356,22 @@ fn build_phandle_dtb() -> Vec<u8> {
     let mut fdt = FdtMut::create(buf.as_mut_slice()).expect("create should succeed");
     {
         let mut root = fdt.root_mut();
+        root.add_property("phandle", 1u32)
+            .expect("add root phandle");
 
         let mut both = root.add_child("both").expect("add /both");
         both.add_property("phandle", 10u32).expect("add phandle");
         both.add_property("linux,phandle", 11u32)
             .expect("add linux,phandle");
+
+        // linux,phandle placed before phandle: phandle must still win
+        let mut rev_both = root.add_child("rev-both").expect("add /rev-both");
+        rev_both
+            .add_property("linux,phandle", 13u32)
+            .expect("add linux,phandle");
+        rev_both
+            .add_property("phandle", 12u32)
+            .expect("add phandle");
 
         let mut legacy = root.add_child("legacy").expect("add /legacy");
         legacy
