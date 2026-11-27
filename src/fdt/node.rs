@@ -12,10 +12,11 @@ use core::fmt::{self, Display, Formatter};
 
 use super::Fdt;
 use crate::Node;
+use crate::error::StandardError;
 use crate::fdt::event::FdtEventIter;
 use crate::fdt::property::{FdtPropIter, FdtProperty};
 use crate::fdt::raw::RawCursor;
-use crate::standard::{AddressSpaceProperties, AddressSpaceTracker};
+use crate::standard::{AddressRangeKind, AddressSpaceProperties, AddressSpaceTracker};
 use crate::util::write_indent;
 
 /// A node in a flattened device tree.
@@ -185,6 +186,48 @@ impl<'a> FdtNode<'a> {
     #[must_use]
     pub fn events(self) -> FdtEventIter<'a> {
         FdtEventIter::new(self)
+    }
+
+    /// Translates `bus_addr` (an address in this node's parent bus address
+    /// space, such as an entry from its `reg` property) through ancestor
+    /// `ranges` properties up to the root `/` address space.
+    ///
+    /// Empty `ranges;` properties are treated as 1:1 identity mappings. Returns
+    /// `Ok(None)` if an intermediate bus omits `ranges`, no range covers the
+    /// address, or a translated address overflows `u64`.
+    ///
+    /// # Performance
+    ///
+    /// Runs in a single linear pass up to the default nesting depth (`64`);
+    /// deeper blobs parsed with a raised `max_depth` fall back to rescanning
+    /// ancestors beyond depth `64` (`O(depth * N)`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StandardError`] if an ancestor
+    /// `ranges` property is malformed or has a field exceeding 2 cells (`u64`).
+    pub fn translate_address(self, bus_addr: u64) -> Result<Option<u64>, StandardError> {
+        self.fdt
+            .translate_node_address(self.offset, bus_addr, AddressRangeKind::Ranges)
+    }
+
+    /// Translates `bus_addr` from this node's parent bus address space through
+    /// ancestor `dma-ranges` properties up to the root `/` address space.
+    ///
+    /// # Performance
+    ///
+    /// Runs in a single linear pass up to the default nesting depth (`64`);
+    /// deeper blobs parsed with a raised `max_depth` fall back to rescanning
+    /// ancestors beyond depth `64` (`O(depth * N)`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StandardError`] if an ancestor
+    /// `dma-ranges` property is malformed or has a field exceeding 2 cells
+    /// (`u64`).
+    pub fn translate_dma_address(self, bus_addr: u64) -> Result<Option<u64>, StandardError> {
+        self.fdt
+            .translate_node_address(self.offset, bus_addr, AddressRangeKind::DmaRanges)
     }
 
     pub(crate) fn fmt_recursive(&self, f: &mut Formatter, indent: usize) -> fmt::Result {

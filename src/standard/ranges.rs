@@ -75,6 +75,30 @@ impl<'a> Range<'a> {
     ) -> Result<T, StandardError> {
         self.length.to_int()
     }
+
+    /// Translates `addr` from the child bus address space to the parent bus
+    /// address space if it falls within
+    /// `[child_bus_address, child_bus_address + length)`.
+    ///
+    /// Returns `Ok(None)` if `addr` is outside this range or the translated
+    /// address would overflow `u64`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StandardError::TooManyCells`] if any field of this range does
+    /// not fit in `u64`.
+    pub fn translate_address(self, addr: u64) -> Result<Option<u64>, StandardError> {
+        let child = self.child_bus_address::<u64>()?;
+        let parent = self.parent_bus_address::<u64>()?;
+        let len = self.length::<u64>()?;
+        let Some(offset) = addr.checked_sub(child) else {
+            return Ok(None);
+        };
+        if offset >= len {
+            return Ok(None);
+        }
+        Ok(parent.checked_add(offset))
+    }
 }
 
 impl Display for Range<'_> {

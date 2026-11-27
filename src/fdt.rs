@@ -40,7 +40,7 @@ pub use self::event::{FdtEvent, FdtEventIter};
 pub use self::node::FdtNode;
 pub use self::property::FdtProperty;
 use self::raw::{CursorState, RawCursor, RawProperty, RawSubtreeCursor, RawSubtreeEvent};
-use crate::error::{FdtErrorKind, FdtParseError};
+use crate::error::{FdtErrorKind, FdtParseError, StandardError};
 use crate::memreserve::{MemoryReservation, RawMemoryReservation};
 use crate::standard::{AddressSpaceProperties, is_valid_phandle};
 use crate::{FromPropertyValue, Tree};
@@ -334,15 +334,38 @@ impl AncestorStack {
         }
     }
 
+    fn collect_up_to(&mut self, fdt: Fdt<'_>, target_abs: u32) -> Option<usize> {
+        let mut cursor = RawSubtreeCursor::new(fdt.root().offset);
+        loop {
+            let (event, depth) = cursor.next_event(fdt).expect("Fdt should be valid")?;
+            if let RawSubtreeEvent::BeginNode(node) = event {
+                let off = node.offset_u32();
+                if off == target_abs {
+                    return Some(depth);
+                }
+                if off > target_abs {
+                    return None;
+                }
+                self.record(depth, off);
+            }
+        }
+    }
+
+    /// Returns the recorded ancestor offset at `depth`, rescanning from root
+    /// when `depth >= DEFAULT_MAX_DEPTH` (`O(depth * N)` if called per ancestor
+    /// on blobs validated with a raised `max_depth`).
+    fn offset_at(&self, fdt: Fdt<'_>, target_abs: u32, depth: usize) -> u32 {
+        self.offsets
+            .get(depth)
+            .copied()
+            .unwrap_or_else(|| fdt.ancestor_at_depth(target_abs, depth))
+    }
+
     fn node_with_parent<'a>(&self, fdt: Fdt<'a>, node_abs: u32, node_depth: usize) -> FdtNode<'a> {
         let Some(parent_depth) = node_depth.checked_sub(1) else {
             return fdt.root();
         };
-        let parent_abs = self
-            .offsets
-            .get(parent_depth)
-            .copied()
-            .unwrap_or_else(|| fdt.ancestor_at_depth(node_abs, parent_depth));
+        let parent_abs = self.offset_at(fdt, node_abs, parent_depth);
         let parent_address_space = FdtNode::new(fdt, parent_abs)
             .address_space_and_first_child()
             .0;
@@ -1098,20 +1121,7 @@ impl<'a> Fdt<'a> {
         }
 
         let mut ancestors = AncestorStack::new();
-        let mut cursor = RawSubtreeCursor::new(root_abs);
-        let target_depth = loop {
-            let (event, depth) = cursor.next_event(self).expect("Fdt should be valid")?;
-            if let RawSubtreeEvent::BeginNode(node) = event {
-                let off = node.offset_u32();
-                if off == target_abs {
-                    break depth;
-                }
-                if off > target_abs {
-                    return None;
-                }
-                ancestors.record(depth, off);
-            }
-        };
+        let target_depth = ancestors.collect_up_to(self, target_abs)?;
 
         Some(ancestors.node_with_parent(self, target_abs, target_depth))
     }
@@ -1173,6 +1183,24 @@ impl<'a> Fdt<'a> {
         }
 
         None
+    }
+
+    pub(super) fn translate_node_address(
+        self,
+        node_offset: u32,
+        bus_addr: u64,
+        kind: crate::standard::AddressRangeKind,
+    ) -> Result<Option<u64>, StandardError> {
+        let mut ancestors = AncestorStack::new();
+        let Some(target_depth) = ancestors.collect_up_to(self, node_offset) else {
+            return Ok(None);
+        };
+
+        let buses = (1..target_depth).rev().map(|depth| {
+            let bus_abs = ancestors.offset_at(self, node_offset, depth);
+            ancestors.node_with_parent(self, bus_abs, depth)
+        });
+        crate::standard::translate_bus_chain(buses, bus_addr, kind)
     }
 
     fn ancestor_at_depth(self, target_abs: u32, parent_depth: usize) -> u32 {

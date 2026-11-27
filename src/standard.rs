@@ -191,6 +191,134 @@ pub trait TreeStandard<'a>: Tree<'a> {
         }
         self.find_node_by_phandle_impl(phandle)
     }
+
+    /// Translates `bus_addr` (an address in the parent bus address space of the
+    /// node at `path`, such as an entry from its `reg` property) through
+    /// ancestor `ranges` properties up to the root `/` address space.
+    ///
+    /// Empty `ranges;` properties are treated as 1:1 identity mappings. Returns
+    /// `Ok(None)` if `path` does not exist, an intermediate bus omits `ranges`,
+    /// no range covers the address, or a translated address overflows `u64`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StandardError`] if an ancestor `ranges` property is malformed
+    /// or has a field exceeding 2 cells (`u64`).
+    fn translate_address(self, path: &str, bus_addr: u64) -> Result<Option<u64>, StandardError> {
+        translate_path_address(self, path, bus_addr, AddressRangeKind::Ranges)
+    }
+
+    /// Translates `bus_addr` from the parent bus address space of the node at
+    /// `path` through ancestor `dma-ranges` properties up to the root `/`
+    /// address space.
+    ///
+    /// Empty `dma-ranges;` properties are treated as 1:1 identity mappings.
+    /// Returns `Ok(None)` if `path` does not exist, an intermediate bus omits
+    /// `dma-ranges`, no range covers the address, or a translated address
+    /// overflows `u64`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StandardError`] if an ancestor `dma-ranges` property is
+    /// malformed or has a field exceeding 2 cells (`u64`).
+    fn translate_dma_address(
+        self,
+        path: &str,
+        bus_addr: u64,
+    ) -> Result<Option<u64>, StandardError> {
+        translate_path_address(self, path, bus_addr, AddressRangeKind::DmaRanges)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AddressRangeKind {
+    Ranges,
+    DmaRanges,
+}
+
+impl AddressRangeKind {
+    const fn prop_name(self) -> &'static str {
+        match self {
+            Self::Ranges => "ranges",
+            Self::DmaRanges => "dma-ranges",
+        }
+    }
+}
+
+fn translate_path_address<'a, T: Tree<'a>>(
+    tree: T,
+    path: &str,
+    bus_addr: u64,
+    kind: AddressRangeKind,
+) -> Result<Option<u64>, StandardError> {
+    const STACK_BUSES: usize = 64;
+
+    if !path.starts_with('/') {
+        return Ok(None);
+    }
+
+    let mut buses = [None; STACK_BUSES];
+    let mut current = tree.root();
+    let mut depth = 0usize;
+    for component in path.split('/').filter(|s| !s.is_empty()) {
+        if depth > 0
+            && let Some(slot) = buses.get_mut(depth - 1)
+        {
+            *slot = Some(current);
+        }
+        let Some(next) = current.child(component) else {
+            return Ok(None);
+        };
+        current = next;
+        depth += 1;
+    }
+
+    let total_buses = depth.saturating_sub(1);
+    let bus_iter = (0..total_buses).rev().map(|bus_idx| {
+        if let Some(cached) = buses.get(bus_idx).and_then(|&slot| slot) {
+            return cached;
+        }
+        let mut bus = tree.root();
+        for component in path.split('/').filter(|s| !s.is_empty()).take(bus_idx + 1) {
+            bus = bus
+                .child(component)
+                .expect("validated path segment should exist");
+        }
+        bus
+    });
+
+    translate_bus_chain(bus_iter, bus_addr, kind)
+}
+
+pub(crate) fn translate_bus_chain<'a, N: Node<'a>>(
+    buses: impl IntoIterator<Item = N>,
+    mut addr: u64,
+    kind: AddressRangeKind,
+) -> Result<Option<u64>, StandardError> {
+    let prop_name = kind.prop_name();
+    for bus in buses {
+        let Some(prop) = bus.property(prop_name) else {
+            return Ok(None);
+        };
+        // empty ranges / dma-ranges specifies a 1:1 identity mapping
+        if prop.value().is_empty() {
+            continue;
+        }
+        let mut matched = None;
+        if let Some(ranges) = node_ranges(bus, prop_name)? {
+            for range in ranges {
+                if let Some(translated) = range.translate_address(addr)? {
+                    matched = Some(translated);
+                    break;
+                }
+            }
+        }
+        let Some(next) = matched else {
+            return Ok(None);
+        };
+        addr = next;
+    }
+    Ok(Some(addr))
 }
 
 pub(crate) fn find_phandle_default<'a, T: Tree<'a>>(tree: T, phandle: u32) -> Option<T::Node> {

@@ -591,3 +591,128 @@ fn empty_ranges_with_zero_cells() {
     assert_eq!(zero_bus.ranges().unwrap().unwrap().count(), 0);
     assert_eq!(zero_bus.dma_ranges().unwrap().unwrap().count(), 0);
 }
+
+#[test]
+fn ranges_translation_fdt() {
+    let dtb = build_ranges_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    assert_multi_hop_translation(fdt);
+
+    // node-based FdtNode translation matches path-based translation
+    let uart = fdt.find_node("/soc/bus@10000000/uart@200").unwrap();
+    assert_eq!(uart.translate_address(0x200), Ok(Some(0x1_1000_0200)));
+    assert_eq!(uart.translate_dma_address(0x1000), Ok(Some(0x2_0000_1000)));
+    let direct = fdt.find_node("/direct@4000").unwrap();
+    assert_eq!(direct.translate_address(0x4000), Ok(Some(0x4000)));
+    let unmapped = fdt.find_node("/unmapped/dev@0").unwrap();
+    assert_eq!(unmapped.translate_address(0), Ok(None));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn ranges_translation_model() {
+    let dtb = build_ranges_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    assert_multi_hop_translation(&tree);
+    assert_translation_edge_cases(&tree);
+}
+
+#[test]
+fn ranges_translation_edge_cases_fdt() {
+    let dtb = build_ranges_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    assert_translation_edge_cases(fdt);
+}
+
+fn assert_multi_hop_translation<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(
+        tree.translate_address("/soc/bus@10000000/uart@200", 0x200),
+        Ok(Some(0x1_1000_0200))
+    );
+    assert_eq!(
+        tree.translate_address("/soc/bus@10000000/uart@200", 0x2000),
+        Ok(None)
+    );
+    assert_eq!(
+        tree.translate_dma_address("/soc/bus@10000000/uart@200", 0x1000),
+        Ok(Some(0x2_0000_1000))
+    );
+    assert_eq!(
+        tree.translate_dma_address("/soc/bus@10000000/uart@200", 0x8000),
+        Ok(None)
+    );
+    assert_eq!(
+        tree.translate_address("/direct@4000", 0x4000),
+        Ok(Some(0x4000))
+    );
+    assert_eq!(tree.translate_address("/", 0x1234), Ok(Some(0x1234)));
+}
+
+fn assert_translation_edge_cases<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(tree.translate_address("/no/such/node", 0), Ok(None));
+    assert_eq!(tree.translate_address("soc/bus@10000000", 0), Ok(None));
+    assert_eq!(tree.translate_address("/unmapped/dev@0", 0), Ok(None));
+    // near u64::MAX without wrapping: child = u64::MAX - 0xf, len = 0x10
+    assert_eq!(
+        tree.translate_address("/high-bus/dev@0", u64::MAX),
+        Ok(Some(0x200f))
+    );
+    // translated parent address overflowing u64 returns Ok(None)
+    assert_eq!(
+        tree.translate_address("/overflow-bus/dev@0", 0x10),
+        Ok(None)
+    );
+    assert!(tree.translate_address("/bad-ranges/dev@0", 0).is_err());
+}
+
+fn build_ranges_dtb() -> Vec<u8> {
+    let mut buf = [0u8; 2048];
+    let mut fdt = FdtMut::create(buf.as_mut_slice()).expect("create should succeed");
+    {
+        let mut root = fdt.root_mut();
+        root.add_property("#address-cells", 2u32).unwrap();
+        root.add_property("#size-cells", 2u32).unwrap();
+
+        root.add_child("direct@4000").unwrap();
+
+        let mut soc = root.add_child("soc").unwrap();
+        soc.add_property("#address-cells", 2u32).unwrap();
+        soc.add_property("#size-cells", 2u32).unwrap();
+        soc.add_property("ranges", b"".as_slice()).unwrap();
+        soc.add_property("dma-ranges", b"".as_slice()).unwrap();
+
+        let mut bus = soc.add_child("bus@10000000").unwrap();
+        bus.add_property("#address-cells", 1u32).unwrap();
+        bus.add_property("#size-cells", 1u32).unwrap();
+        bus.add_property("ranges", [0x0u32, 0x1, 0x1000_0000, 0x1000])
+            .unwrap();
+        bus.add_property("dma-ranges", [0x0u32, 0x2, 0x0000_0000, 0x4000])
+            .unwrap();
+        bus.add_child("uart@200").unwrap();
+
+        let mut unmapped = root.add_child("unmapped").unwrap();
+        unmapped.add_child("dev@0").unwrap();
+
+        let mut high = root.add_child("high-bus").unwrap();
+        high.add_property("#address-cells", 2u32).unwrap();
+        high.add_property("#size-cells", 1u32).unwrap();
+        high.add_property("ranges", [u32::MAX, u32::MAX - 0xf, 0u32, 0x2000, 0x10])
+            .unwrap();
+        high.add_child("dev@0").unwrap();
+
+        let mut ovf = root.add_child("overflow-bus").unwrap();
+        ovf.add_property("#address-cells", 1u32).unwrap();
+        ovf.add_property("#size-cells", 1u32).unwrap();
+        ovf.add_property("ranges", [0u32, u32::MAX, u32::MAX - 4, 0x100])
+            .unwrap();
+        ovf.add_child("dev@0").unwrap();
+
+        let mut bad = root.add_child("bad-ranges").unwrap();
+        bad.add_property("#address-cells", 1u32).unwrap();
+        bad.add_property("#size-cells", 1u32).unwrap();
+        bad.add_property("ranges", [1u8, 2, 3]).unwrap();
+        bad.add_child("dev@0").unwrap();
+    }
+    fdt.as_read_only().data().to_vec()
+}
