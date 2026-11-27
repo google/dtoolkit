@@ -146,11 +146,16 @@ impl DeviceTree {
 
     /// Finds a node by its path and returns a mutable reference to it.
     ///
+    /// If a name in the given path contains a _unit-address_ (the part after
+    /// the `@` sign) then both the _node-name_ and _unit-address_ must
+    /// match. If it doesn't have a _unit-address_, then nodes with any
+    /// _unit-address_ or none will be allowed.
+    ///
     /// # Performance
     ///
-    /// This method traverses the device tree, but since child lookup is a
-    /// constant-time operation, performance is linear in the number of path
-    /// segments.
+    /// This method traverses the device tree, and since child lookup by full
+    /// name is a constant-time operation, performance is linear in the number
+    /// of path segments when unit addresses are included.
     ///
     /// # Examples
     ///
@@ -172,13 +177,7 @@ impl DeviceTree {
             return Some(current_node);
         }
         for component in path.split('/').filter(|s| !s.is_empty()) {
-            current_node = if component.contains('@') {
-                current_node.child_mut(component)?
-            } else {
-                current_node
-                    .children_mut()
-                    .find(|child| child.name_without_address() == component)?
-            };
+            current_node = current_node.child_mut(component)?;
         }
         Some(current_node)
     }

@@ -284,9 +284,15 @@ impl DeviceTreeNode {
 
     /// Finds a child by its name and returns a mutable reference to it.
     ///
+    /// If the given name contains a _unit-address_ (the part after the `@`
+    /// sign) then both the _node-name_ and _unit-address_ must match. If it
+    /// doesn't have a _unit-address_, then nodes with any _unit-address_ or
+    /// none will be allowed.
+    ///
     /// # Performance
     ///
-    /// This is a constant-time operation.
+    /// This is a constant-time operation if `name` contains a _unit-address_,
+    /// or a linear-time operation if not.
     ///
     /// # Examples
     ///
@@ -302,7 +308,13 @@ impl DeviceTreeNode {
     /// ```
     #[must_use]
     pub fn child_mut(&mut self, name: &str) -> Option<&mut DeviceTreeNode> {
-        self.children.get_mut(name)
+        if name.contains('@') {
+            self.children.get_mut(name)
+        } else {
+            self.children
+                .values_mut()
+                .find(|child| child.name_without_address() == name)
+        }
     }
 
     /// Adds a child to this node.
@@ -356,6 +368,11 @@ impl DeviceTreeNode {
 
     /// Removes a child from this node by its name.
     ///
+    /// If the given name contains a _unit-address_ (the part after the `@`
+    /// sign) then both the _node-name_ and _unit-address_ must match. If it
+    /// doesn't have a _unit-address_, then nodes with any _unit-address_ or
+    /// none will be allowed.
+    ///
     /// # Performance
     ///
     /// This is a linear-time operation, as it needs to shift elements after
@@ -374,7 +391,15 @@ impl DeviceTreeNode {
     /// assert!(node.child("child").is_none());
     /// ```
     pub fn remove_child(&mut self, name: &str) -> Option<DeviceTreeNode> {
-        self.children.shift_remove(name)
+        if name.contains('@') {
+            self.children.shift_remove(name)
+        } else {
+            let index = self
+                .children
+                .keys()
+                .position(|k| crate::util::name_without_address(k) == name)?;
+            self.children.shift_remove_index(index).map(|(_, v)| v)
+        }
     }
 
     /// Returns a read-only view of this node.

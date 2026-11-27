@@ -374,3 +374,17 @@ fn empty_node_name_rejected() {
         Err(dtoolkit::error::ModelError::InvalidNodeName(String::new()))
     );
 }
+
+#[test]
+fn model_mut_lookup_matches_without_unit_address() {
+    let mut tree =
+        DeviceTree::from_fdt(&Fdt::new(include_bytes!("dtb/test_children.dtb")).unwrap());
+    assert_eq!(tree.find_node_mut("/child2").unwrap().name(), "child2@42");
+    assert_eq!(tree.root.child_mut("child2").unwrap().name(), "child2@42");
+    assert!(tree.root.child_mut("child2@99").is_none());
+    assert_eq!(
+        tree.root.remove_child("child2").unwrap().name(),
+        "child2@42"
+    );
+    assert!(tree.find_node("/child2").is_none());
+}

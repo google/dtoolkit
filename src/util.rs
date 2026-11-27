@@ -9,6 +9,15 @@ pub(crate) fn name_without_address(name: &str) -> &str {
     }
 }
 
+#[must_use]
+pub(crate) fn node_name_matches(node_name: &str, query: &str) -> bool {
+    if query.contains('@') {
+        node_name == query
+    } else {
+        name_without_address(node_name) == query
+    }
+}
+
 macro_rules! impl_read_only_node_methods {
     (
         node = $node:ty,
