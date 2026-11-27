@@ -204,6 +204,25 @@ fn modify_property_heapless_owned() {
     assert_eq!(prop.value_as::<&str>().unwrap(), "hello there");
 }
 
+#[cfg(feature = "heapless09")]
+#[test]
+fn modify_property_heapless_view_and_custom_len_type() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut data = heapless::Vec::<u8, 2048, u16>::from_slice(dtb).unwrap();
+    let view: &mut heapless::VecView<u8, u16> = &mut data;
+
+    let (fdt_mut, result) = modify_property_grow(view);
+    result.unwrap();
+
+    let prop = fdt_mut
+        .as_read_only()
+        .find_node("/test-props")
+        .unwrap()
+        .property("str-prop")
+        .unwrap();
+    assert_eq!(prop.value(), TEST_GROW_VAL);
+}
+
 #[test]
 fn modify_property_grow_slice() {
     let dtb = include_bytes!("dtb/test_props.dtb");

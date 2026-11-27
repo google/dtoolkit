@@ -12,7 +12,9 @@ use alloc::vec::Vec;
 #[cfg(feature = "arrayvec07")]
 use arrayvec::ArrayVec;
 #[cfg(feature = "heapless09")]
-use heapless::Vec as HeaplessVec;
+use heapless::LenType;
+#[cfg(feature = "heapless09")]
+use heapless::vec::{VecInner as HeaplessVecInner, VecStorage as HeaplessVecStorage};
 use zerocopy::FromBytes;
 
 use crate::error::BufferError;
@@ -217,7 +219,9 @@ impl<const N: usize> FdtBuffer for ArrayVec<u8, N> {
 }
 
 #[cfg(feature = "heapless09")]
-impl<const N: usize> FdtBuffer for HeaplessVec<u8, N> {
+impl<LenT: LenType, S: HeaplessVecStorage<u8> + ?Sized> FdtBuffer
+    for HeaplessVecInner<u8, LenT, S>
+{
     fn data(&self) -> &[u8] {
         self
     }
@@ -227,14 +231,15 @@ impl<const N: usize> FdtBuffer for HeaplessVec<u8, N> {
     }
 
     fn capacity(&self) -> usize {
-        N
+        Self::capacity(self)
     }
 
     fn try_resize(&mut self, new_len: usize) -> Result<(), BufferError> {
-        if new_len > N {
+        let capacity = self.capacity();
+        if new_len > capacity {
             return Err(BufferError::OutOfSpace {
                 requested: new_len,
-                capacity: N,
+                capacity,
             });
         }
         if new_len < self.len() {
@@ -374,7 +379,7 @@ mod tests {
     #[cfg(feature = "heapless09")]
     #[test]
     fn heapless_buffer() {
-        let mut array = HeaplessVec::<u8, 15>::from_slice(&[0u8; 10]).unwrap();
+        let mut array = heapless::Vec::<u8, 15>::from_slice(&[0u8; 10]).unwrap();
 
         assert_eq!(array.try_resize(12), Ok(()));
         assert_eq!(array.len(), 12);
@@ -390,5 +395,26 @@ mod tests {
 
         array.try_resize(5).unwrap();
         assert_eq!(array.len(), 5);
+    }
+
+    #[cfg(feature = "heapless09")]
+    #[test]
+    fn heapless_buffer_custom_len_and_view() {
+        let mut vec = heapless::Vec::<u8, 15, u8>::from_slice(&[0u8; 10]).unwrap();
+        let view: &mut heapless::VecView<u8, u8> = &mut vec;
+
+        assert_eq!(view.try_resize(12), Ok(()));
+        assert_eq!(view.len(), 12);
+        assert_eq!(
+            view.try_resize(20),
+            Err(BufferError::OutOfSpace {
+                requested: 20,
+                capacity: 15
+            })
+        );
+        assert_eq!(view.len(), 12);
+
+        view.try_resize(5).unwrap();
+        assert_eq!(view.len(), 5);
     }
 }
