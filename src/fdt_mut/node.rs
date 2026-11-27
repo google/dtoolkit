@@ -196,6 +196,55 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         self.insert_property(cursor.offset_u32(), name, &value)
     }
 
+    /// Sets the value of property `name`, adding it if it does not already
+    /// exist on this node.
+    ///
+    /// Leaves the FDT unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] if `name` is not a valid
+    /// device tree property name.
+    ///
+    /// Returns [`FdtMutError::Resize`] if resizing the buffer fails or if the
+    /// property length or resulting FDT size exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtMut};
+    /// use dtoolkit::{Node, Property};
+    ///
+    /// let mut buf = [0u8; EMPTY_FDT_SIZE + 128];
+    /// let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// root.set_property("model", "v1").unwrap();
+    /// root.set_property("model", "v2").unwrap();
+    /// assert_eq!(
+    ///     root.property("model").unwrap().value_as::<&str>().unwrap(),
+    ///     "v2"
+    /// );
+    /// ```
+    pub fn set_property<T: ToPropertyValue>(
+        &mut self,
+        name: &str,
+        value: T,
+    ) -> Result<FdtPropertyMut<'_, B>, FdtMutError> {
+        match self.validate_and_find_property(name)? {
+            PropSearch::Found(raw) => {
+                let mut prop = FdtPropertyMut::new(self.data, raw);
+                prop.set_value(value)?;
+                Ok(prop)
+            }
+            PropSearch::End(cursor) => self.insert_property(cursor.offset_u32(), name, &value),
+        }
+    }
+
     /// Ensures property `name` exists with length `len` bytes and returns a
     /// mutable slice over its value bytes.
     ///

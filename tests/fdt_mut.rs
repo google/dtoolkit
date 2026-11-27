@@ -1925,6 +1925,65 @@ fn set_property_placeholder_errors_leave_blob_unchanged() {
     assert_eq!(fdt.as_read_only().data(), snapshot.as_slice());
 }
 
+#[test]
+fn set_property_updates_existing_property() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut raw = [0u8; TEST_BUF_LEN];
+    raw[..dtb.len()].copy_from_slice(dtb);
+
+    let mut fdt = FdtMut::new(raw.as_mut_slice()).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    node.set_property("str-prop", "updated-longer-string")
+        .unwrap();
+    assert_eq!(
+        node.property("str-prop")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "updated-longer-string"
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn set_property_inserts_missing_property() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut raw = [0u8; TEST_BUF_LEN];
+    raw[..dtb.len()].copy_from_slice(dtb);
+
+    let mut fdt = FdtMut::new(raw.as_mut_slice()).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    node.set_property("brand-new", 0x1234_5678_u32).unwrap();
+    assert_eq!(
+        node.property("brand-new")
+            .unwrap()
+            .value_as::<u32>()
+            .unwrap(),
+        0x1234_5678
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn set_property_errors_leave_blob_unchanged() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut tight = dtb.to_vec();
+    let mut fdt = FdtMut::new(tight.as_mut_slice()).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    assert_eq!(
+        node.set_property("bad name", 1u32).unwrap_err(),
+        FdtMutError::InvalidPropertyName
+    );
+    assert!(matches!(
+        node.set_property("no-room", 1u32).unwrap_err(),
+        FdtMutError::Resize(BufferError::OutOfSpace { .. })
+    ));
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
 #[repr(C)]
 struct RawHeaderLayout {
     magic: u32,
