@@ -498,6 +498,60 @@ impl<'a> Fdt<'a> {
         unsafe { Self::from_raw_with_options(data, FdtOptions::new()) }
     }
 
+    /// Validates only the 40-byte FDT header at `data` and returns its
+    /// `totalsize` in bytes without walking the rest of the blob.
+    ///
+    /// This is useful when a caller only needs the blob size (for example, to
+    /// clean caches or size a buffer) before performing full validation.
+    ///
+    /// # Safety
+    ///
+    /// - If `data` is non-null and `max_size >= size_of::<FdtHeader>()` (40
+    ///   bytes), `data` must be valid for reading at least 8 initialized bytes
+    ///   (`magic` and `totalsize`).
+    /// - If the header contains a valid FDT magic number and `40 <= totalsize
+    ///   <= max_size` (and `totalsize <= isize::MAX`), `data` must be valid for
+    ///   reading at least `size_of::<FdtHeader>()` (40) initialized bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtErrorKind::NullPointer`] if `data` is null (when `max_size`
+    /// is at least the header size).
+    ///
+    /// Returns [`FdtErrorKind::InvalidLength`], [`FdtErrorKind::InvalidMagic`],
+    /// [`FdtErrorKind::UnsupportedVersion`], or [`FdtErrorKind::InvalidHeader`]
+    /// if the header is invalid or `totalsize` exceeds `max_size`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dtoolkit::fdt::Fdt;
+    /// # let dtb = include_bytes!("../tests/dtb/test.dtb");
+    /// let size = unsafe { Fdt::totalsize_from_raw(dtb.as_ptr(), dtb.len()).unwrap() };
+    /// assert_eq!(size, dtb.len());
+    /// ```
+    #[expect(
+        unsafe_code,
+        reason = "Probing an FDT header from a raw pointer is needed in firmware before mapping \
+        or cache-cleaning the full blob."
+    )]
+    pub unsafe fn totalsize_from_raw(
+        data: *const u8,
+        max_size: usize,
+    ) -> Result<usize, FdtParseError> {
+        // SAFETY: The caller guarantees that when `data` is non-null and
+        // `max_size >= size_of::<FdtHeader>()`, at least 8 bytes at `data` are
+        // initialized and readable.
+        let size = unsafe { Self::raw_totalsize(data, max_size)? };
+        // SAFETY: `raw_totalsize` verified valid magic and
+        // `40 <= size <= max_size.min(isize::MAX)`. The caller guarantees at
+        // least `size_of::<FdtHeader>()` bytes at `data` are initialized and
+        // readable.
+        let header = unsafe { ptr::read_unaligned(data.cast::<FdtHeader>()) };
+        Self::validate_header_fields(&header, size, max_size)?;
+        Ok(size)
+    }
+
     #[expect(
         unsafe_code,
         reason = "Shared 8-byte raw FDT prefix probe for from_raw constructors."
@@ -543,29 +597,7 @@ impl<'a> Fdt<'a> {
         }
 
         let header = self.header();
-
-        if header.magic() != FDT_MAGIC {
-            return Err(FdtParseError::new(
-                FdtErrorKind::InvalidMagic,
-                offset_of!(FdtHeader, magic),
-            ));
-        }
-        if !(header.last_comp_version()..=header.version()).contains(&FDT_VERSION) {
-            return Err(FdtParseError::new(
-                FdtErrorKind::UnsupportedVersion(header.version()),
-                offset_of!(FdtHeader, version),
-            ));
-        }
-
-        let totalsize = header.totalsize() as usize;
-        if totalsize != self.data.len() || totalsize > options.max_size {
-            return Err(FdtParseError::new(
-                FdtErrorKind::InvalidLength,
-                offset_of!(FdtHeader, totalsize),
-            ));
-        }
-
-        self.validate_header()?;
+        Self::validate_header_fields(header, self.data.len(), options.max_size)?;
         self.validate_mem_reservations()?;
 
         // Validate structure block
@@ -665,9 +697,31 @@ impl<'a> Fdt<'a> {
         Ok(cursor.offset())
     }
 
-    fn validate_header(self) -> Result<(), FdtParseError> {
-        let header = self.header();
-        let data = &self.data;
+    fn validate_header_fields(
+        header: &FdtHeader,
+        data_len: usize,
+        max_size: usize,
+    ) -> Result<(), FdtParseError> {
+        if header.magic() != FDT_MAGIC {
+            return Err(FdtParseError::new(
+                FdtErrorKind::InvalidMagic,
+                offset_of!(FdtHeader, magic),
+            ));
+        }
+        if !(header.last_comp_version()..=header.version()).contains(&FDT_VERSION) {
+            return Err(FdtParseError::new(
+                FdtErrorKind::UnsupportedVersion(header.version()),
+                offset_of!(FdtHeader, version),
+            ));
+        }
+
+        let totalsize = header.totalsize() as usize;
+        if totalsize != data_len || totalsize > max_size {
+            return Err(FdtParseError::new(
+                FdtErrorKind::InvalidLength,
+                offset_of!(FdtHeader, totalsize),
+            ));
+        }
 
         let off_mem_rsvmap = header.off_mem_rsvmap() as usize;
         let off_dt_struct = header.off_dt_struct() as usize;
@@ -694,7 +748,7 @@ impl<'a> Fdt<'a> {
             ));
         }
 
-        if off_dt_struct > data.len() {
+        if off_dt_struct > data_len {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("struct offset out of bounds"),
                 offset_of!(FdtHeader, off_dt_struct),
@@ -708,7 +762,7 @@ impl<'a> Fdt<'a> {
             ));
         }
 
-        if off_dt_strings > data.len() {
+        if off_dt_strings > data_len {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("strings offset out of bounds"),
                 offset_of!(FdtHeader, off_dt_strings),
@@ -717,13 +771,13 @@ impl<'a> Fdt<'a> {
 
         let size_dt_struct = header.size_dt_struct() as usize;
         let size_dt_strings = header.size_dt_strings() as usize;
-        if size_dt_struct > data.len() - off_dt_struct {
+        if size_dt_struct > data_len - off_dt_struct {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("struct block overflows"),
                 offset_of!(FdtHeader, size_dt_struct),
             ));
         }
-        if size_dt_strings > data.len() - off_dt_strings {
+        if size_dt_strings > data_len - off_dt_strings {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("strings block overflows"),
                 offset_of!(FdtHeader, size_dt_strings),
@@ -1271,6 +1325,47 @@ mod tests {
         let err =
             unsafe { Fdt::from_raw_with_options(ptr::null(), FdtOptions::new()) }.unwrap_err();
         assert_eq!(err, FdtParseError::new(FdtErrorKind::NullPointer, 0));
+
+        // SAFETY: null pointers are rejected before any dereference.
+        let err = unsafe { Fdt::totalsize_from_raw(ptr::null(), usize::MAX) }.unwrap_err();
+        assert_eq!(err, FdtParseError::new(FdtErrorKind::NullPointer, 0));
+    }
+
+    #[test]
+    #[expect(unsafe_code, reason = "Testing unsafe totalsize_from_raw")]
+    fn totalsize_from_raw_rejects_max_size_below_header() {
+        // SAFETY: `max_size < size_of::<FdtHeader>()`, so `data` is not read.
+        let err = unsafe { Fdt::totalsize_from_raw(ptr::null(), size_of::<FdtHeader>() - 1) }
+            .unwrap_err();
+        assert_eq!(err, FdtParseError::new(FdtErrorKind::InvalidLength, 0));
+    }
+
+    #[test]
+    #[expect(unsafe_code, reason = "Testing unsafe totalsize_from_raw")]
+    fn totalsize_from_raw_reads_only_header_bytes() {
+        let header_only = &FDT_HEADER_OK[..size_of::<FdtHeader>()];
+        // SAFETY: `header_only` contains 40 initialized header bytes.
+        let size = unsafe { Fdt::totalsize_from_raw(header_only.as_ptr(), usize::MAX) }.unwrap();
+        assert_eq!(size, FDT_HEADER_OK.len());
+    }
+
+    #[test]
+    #[expect(unsafe_code, reason = "Testing unsafe totalsize_from_raw")]
+    fn totalsize_from_raw_rejects_unsupported_version() {
+        let mut bad_version = [0u8; size_of::<FdtHeader>()];
+        bad_version.copy_from_slice(&FDT_HEADER_OK[..size_of::<FdtHeader>()]);
+        bad_version
+            [offset_of!(FdtHeader, version)..offset_of!(FdtHeader, version) + size_of::<u32>()]
+            .copy_from_slice(&16u32.to_be_bytes());
+        // SAFETY: `bad_version` contains 40 initialized header bytes.
+        let err = unsafe { Fdt::totalsize_from_raw(bad_version.as_ptr(), usize::MAX) }.unwrap_err();
+        assert_eq!(
+            err,
+            FdtParseError::new(
+                FdtErrorKind::UnsupportedVersion(16),
+                offset_of!(FdtHeader, version),
+            )
+        );
     }
 
     /// Builds an FDT blob for the memory reservation tests below.
