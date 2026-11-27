@@ -6,16 +6,14 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Fuzzer for testing whether `Fdt::new` or any operations invoked on a seemingly valid tree would
-//! panic.
+//! Fuzzer for testing whether `Fdt::new` or any operations invoked on a
+//! seemingly valid tree would panic.
 
 #![no_main]
 
-use dtoolkit::{
-    Node, Property, Tree,
-    fdt::{Fdt, FdtNode},
-    standard::{NodeStandard, TreeStandard},
-};
+use dtoolkit::fdt::{Fdt, FdtNode};
+use dtoolkit::standard::{NodeStandard, TreeStandard};
+use dtoolkit::{Node, Property, Tree};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
