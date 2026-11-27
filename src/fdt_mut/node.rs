@@ -623,6 +623,76 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         }
     }
 
+    /// Renames this node in place to `new_name`.
+    ///
+    /// Leaves the device tree unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::RenameRootNode`] if called on the root node.
+    ///
+    /// Returns [`FdtMutError::InvalidNodeName`] if `new_name` is empty or not a
+    /// valid device tree node name.
+    ///
+    /// Returns [`FdtMutError::DuplicateNode`] if a sibling node with the exact
+    /// same name already exists.
+    ///
+    /// Returns [`FdtMutError::Resize`] if growing the buffer is required and
+    /// fails, or if the resulting FDT size exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn set_name(&mut self, new_name: &str) -> Result<(), FdtMutError> {
+        let fdt = self.data.as_read_only();
+        if self.offset == fdt.root().offset {
+            return Err(FdtMutError::RenameRootNode);
+        }
+        Self::validate_node_name(new_name)?;
+
+        let mut cursor = RawCursor::new(self.offset);
+        let raw = cursor.enter_node(fdt).expect("Fdt should be valid");
+        if raw.name(fdt) == new_name {
+            return Ok(());
+        }
+
+        let parent_abs = fdt
+            .parent_offset(self.offset)
+            .expect("non-root node should have a parent");
+        if FdtNode::new(fdt, parent_abs)
+            .children()
+            .any(|sibling| sibling.offset != self.offset && sibling.name() == new_name)
+        {
+            return Err(FdtMutError::DuplicateNode);
+        }
+
+        let name_start = raw.name_offset();
+        let old_padded = Fdt::align_tag_offset(raw.name_bytes(fdt).len() + 1);
+        let old_body_offset = cursor.offset_u32();
+        let new_padded_u64 = (new_name.len() as u64)
+            .saturating_add(1)
+            .checked_next_multiple_of(FDT_TAGSIZE as u64)
+            .unwrap_or(u64::MAX);
+
+        if new_padded_u64 > old_padded as u64 {
+            self.data
+                .grow_slot_in_struct(old_body_offset, new_padded_u64 - old_padded as u64)?;
+        }
+
+        let new_padded = Fdt::align_tag_offset(new_name.len() + 1);
+        let data = self.data.data_mut();
+        data[name_start..name_start + new_name.len()].copy_from_slice(new_name.as_bytes());
+        data[name_start + new_name.len()..name_start + new_padded].fill(0);
+
+        if new_padded < old_padded {
+            self.data
+                .replace_with_nops(name_start + new_padded, name_start + old_padded);
+        }
+
+        Ok(())
+    }
+
     /// Removes the node by overwriting its structure with `NOP` tags.
     ///
     /// The memory previously occupied by this node, including its name,

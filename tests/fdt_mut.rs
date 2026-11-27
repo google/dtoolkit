@@ -2259,6 +2259,75 @@ fn add_properties_out_of_space_leaves_blob_unchanged() {
     assert_eq!(small, original_small);
 }
 
+#[test]
+fn set_name_grow_and_shrink() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut buf = [0u8; TEST_BUF_LEN];
+    buf[..dtb.len()].copy_from_slice(dtb);
+
+    let mut fdt = FdtMut::new(buf.as_mut_slice()).unwrap();
+    let mut child1 = fdt.find_node_mut("/child1").unwrap();
+
+    // same-name rename is a no-op
+    child1.set_name("child1").unwrap();
+    // grow name beyond 8-byte padded slot, shifting dt_struct
+    child1.set_name("renamed-long-child@1000").unwrap();
+    assert_eq!(child1.name(), "renamed-long-child@1000");
+    // shrink name (pads freed words with NOPs)
+    child1.set_name("c").unwrap();
+    assert_eq!(child1.name(), "c");
+    // grow back into freed NOPs without growing totalsize
+    let len_after_shrink = fdt.as_read_only().data().len();
+    fdt.find_node_mut("/c")
+        .unwrap()
+        .set_name("medium-name@1")
+        .unwrap();
+    assert_eq!(fdt.as_read_only().data().len(), len_after_shrink);
+
+    // verify full tree remains valid and siblings intact
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert!(ro.find_node("/medium-name@1").is_some());
+    assert!(ro.find_node("/child2@42").is_some());
+}
+
+#[test]
+fn set_name_errors_leave_blob_unchanged() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut buf = [0u8; TEST_BUF_LEN];
+    buf[..dtb.len()].copy_from_slice(dtb);
+
+    let mut fdt = FdtMut::new(buf.as_mut_slice()).unwrap();
+    assert_eq!(
+        fdt.root_mut().set_name("root").unwrap_err(),
+        FdtMutError::RenameRootNode
+    );
+
+    let mut child1 = fdt.find_node_mut("/child1").unwrap();
+    for invalid in ["", "bad name", "cpu@"] {
+        assert_eq!(
+            child1.set_name(invalid).unwrap_err(),
+            FdtMutError::InvalidNodeName
+        );
+    }
+    assert_eq!(
+        child1.set_name("child2@42").unwrap_err(),
+        FdtMutError::DuplicateNode
+    );
+
+    let mut tight = dtb.to_vec();
+    let mut fdt_tight = FdtMut::new(tight.as_mut_slice()).unwrap();
+    let err = fdt_tight
+        .find_node_mut("/child1")
+        .unwrap()
+        .set_name("much-longer-node-name-that-cannot-fit@deadbeef")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        FdtMutError::Resize(BufferError::OutOfSpace { .. })
+    ));
+    assert_eq!(fdt_tight.as_read_only().data(), dtb);
+}
+
 struct CountingBuffer<B> {
     inner: B,
     resize_calls: usize,

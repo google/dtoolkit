@@ -344,10 +344,10 @@ impl<B: FdtBuffer> FdtMut<B> {
     /// and shifting the remainder of `dt_struct` only if needed.
     pub(crate) fn grow_slot_in_struct(
         &mut self,
-        after_offset: usize,
+        after_offset: u32,
         needed_bytes: u64,
     ) -> Result<(), BufferError> {
-        let mut after = RawCursor::new(u32::try_from(after_offset).expect("offset fits in u32"));
+        let mut after = RawCursor::new(after_offset);
         let available_nops = after
             .skip_nops_up_to(
                 self.as_read_only(),

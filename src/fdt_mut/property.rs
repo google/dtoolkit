@@ -141,7 +141,7 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
         if new_padded_u64 > old_padded as u64 {
             let needed_bytes = new_padded_u64 - old_padded as u64;
             self.data
-                .grow_slot_in_struct(self.raw.next_offset(), needed_bytes)
+                .grow_slot_in_struct(self.raw.next_offset_u32(), needed_bytes)
                 .map_err(FdtMutError::Resize)?;
         }
         let new_padded = Fdt::align_tag_offset(new_len);

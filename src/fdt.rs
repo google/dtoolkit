@@ -1203,6 +1203,13 @@ impl<'a> Fdt<'a> {
         crate::standard::translate_bus_chain(buses, bus_addr, kind)
     }
 
+    pub(crate) fn parent_offset(self, target_abs: u32) -> Option<u32> {
+        let mut ancestors = AncestorStack::new();
+        let target_depth = ancestors.collect_up_to(self, target_abs)?;
+        let parent_depth = target_depth.checked_sub(1)?;
+        Some(ancestors.offset_at(self, target_abs, parent_depth))
+    }
+
     fn ancestor_at_depth(self, target_abs: u32, parent_depth: usize) -> u32 {
         let root_abs = self.root().offset;
         let mut last_parent = root_abs;

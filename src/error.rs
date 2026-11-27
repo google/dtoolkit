@@ -177,6 +177,9 @@ pub enum FdtMutError {
     /// The root node of a device tree cannot be removed.
     #[error("cannot remove the root node")]
     RemoveRootNode,
+    /// The root node of a device tree cannot be renamed.
+    #[error("cannot rename the root node")]
+    RenameRootNode,
     /// The property name is invalid.
     #[error("invalid property name")]
     InvalidPropertyName,
