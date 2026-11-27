@@ -34,22 +34,19 @@ impl RawCursor {
         Self { offset }
     }
 
-    /// Creates a cursor at `offset`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `offset` does not fit in `u32`.
-    pub(crate) fn from_usize(offset: usize) -> Self {
-        Self {
-            offset: u32::try_from(offset).expect("Fdt should be valid"),
-        }
-    }
-
     /// Constructs a cursor inside the node body at `node_offset` (after the
     /// `FDT_BEGIN_NODE` tag and the node name).
-    pub(crate) fn node_body(fdt: Fdt<'_>, node_offset: usize) -> Result<Self, FdtParseError> {
-        let mut cursor = Self::from_usize(node_offset);
+    pub(crate) fn node_body(fdt: Fdt<'_>, node_offset: u32) -> Result<Self, FdtParseError> {
+        let mut cursor = Self::new(node_offset);
         cursor.enter_node(fdt)?;
+        Ok(cursor)
+    }
+
+    /// Constructs a cursor at the first child (or `FDT_END_NODE`) of the node
+    /// at `parent_offset`.
+    fn node_children(fdt: Fdt<'_>, parent_offset: u32) -> Result<Self, FdtParseError> {
+        let mut cursor = Self::node_body(fdt, parent_offset)?;
+        cursor.skip_properties(fdt)?;
         Ok(cursor)
     }
 
@@ -190,6 +187,33 @@ impl RawCursor {
             self.set_offset(prop.next_offset())?;
         }
         Ok(prop)
+    }
+
+    /// Peeks the next child node, stopping at it, or returns `None` at
+    /// `FDT_END_NODE`.
+    fn peek_child(&mut self, fdt: Fdt<'_>) -> Result<Option<u32>, FdtParseError> {
+        match self.skip_nops_and_read_token(fdt)? {
+            FdtToken::BeginNode => Ok(Some(self.offset)),
+            FdtToken::EndNode => Ok(None),
+            FdtToken::Nop => unreachable!("unbounded NOP skip stops at a non-NOP token"),
+            other => Err(FdtParseError::new(
+                FdtErrorKind::BadToken(other.tag()),
+                self.offset(),
+            )),
+        }
+    }
+
+    /// Skips consecutive `FDT_PROP` (and NOP) tokens.
+    fn skip_properties(&mut self, fdt: Fdt<'_>) -> Result<(), FdtParseError> {
+        while self.next_property(fdt)?.is_some() {}
+        Ok(())
+    }
+
+    /// Skips the node subtree at `self.offset`, stopping after its matching
+    /// `FDT_END_NODE`.
+    fn skip_node(&mut self, fdt: Fdt<'_>) -> Result<(), FdtParseError> {
+        let end = RawSubtreeCursor::new(self.offset).end_offset(fdt)?;
+        self.set_offset(end)
     }
 }
 
@@ -362,41 +386,60 @@ pub(crate) enum CursorState {
 }
 
 impl CursorState {
-    pub(crate) fn start(offset: usize) -> Self {
-        Self::Start(u32::try_from(offset).expect("Fdt should be valid"))
-    }
-
-    pub(crate) fn next_property(&mut self, fdt: Fdt<'_>) -> Option<RawProperty> {
+    fn step<T>(
+        &mut self,
+        init: impl FnOnce(u32) -> Result<RawCursor, FdtParseError>,
+        advance: impl FnOnce(&mut RawCursor) -> Result<(), FdtParseError>,
+        read: impl FnOnce(&mut RawCursor) -> Result<Option<T>, FdtParseError>,
+    ) -> Option<T> {
         let mut cursor = match core::mem::replace(self, Self::Done) {
-            Self::Start(off) => {
-                RawCursor::node_body(fdt, off as usize).expect("Fdt should be valid")
-            }
-            Self::Active(c) => c,
-            Self::Done => return None,
-        };
-        let prop = cursor.next_property(fdt).expect("Fdt should be valid")?;
-        *self = Self::Active(cursor);
-        Some(prop)
-    }
-
-    pub(crate) fn next_property_mut(&mut self, fdt: Fdt<'_>) -> Option<RawProperty> {
-        let mut cursor = match core::mem::replace(self, Self::Done) {
-            Self::Start(off) => {
-                RawCursor::node_body(fdt, off as usize).expect("Fdt should be valid")
-            }
+            Self::Start(off) => init(off).expect("Fdt should be valid"),
             Self::Active(mut c) => {
-                c.skip_yielded(fdt, |c| {
-                    assert!(c.next_property(fdt)?.is_some(), "Fdt should be valid");
-                    Ok(())
-                })
-                .expect("Fdt should be valid");
+                advance(&mut c).expect("Fdt should be valid");
                 c
             }
             Self::Done => return None,
         };
-        let prop = cursor.peek_property(fdt).expect("Fdt should be valid")?;
+        let item = read(&mut cursor).expect("Fdt should be valid")?;
         *self = Self::Active(cursor);
-        Some(prop)
+        Some(item)
+    }
+
+    pub(crate) fn next_property(&mut self, fdt: Fdt<'_>) -> Option<RawProperty> {
+        self.step(
+            |off| RawCursor::node_body(fdt, off),
+            |_| Ok(()),
+            |c| c.next_property(fdt),
+        )
+    }
+
+    pub(crate) fn next_property_mut(&mut self, fdt: Fdt<'_>) -> Option<RawProperty> {
+        self.step(
+            |off| RawCursor::node_body(fdt, off),
+            |c| {
+                c.skip_yielded(fdt, |c| {
+                    assert!(c.next_property(fdt)?.is_some(), "Fdt should be valid");
+                    Ok(())
+                })
+            },
+            |c| c.peek_property(fdt),
+        )
+    }
+
+    pub(crate) fn next_child(&mut self, fdt: Fdt<'_>) -> Option<u32> {
+        self.step(
+            |parent| RawCursor::node_children(fdt, parent),
+            |c| c.skip_node(fdt),
+            |c| c.peek_child(fdt),
+        )
+    }
+
+    pub(crate) fn next_child_mut(&mut self, fdt: Fdt<'_>) -> Option<u32> {
+        self.step(
+            |parent| RawCursor::node_children(fdt, parent),
+            |c| c.skip_yielded(fdt, |c| c.skip_node(fdt)),
+            |c| c.peek_child(fdt),
+        )
     }
 }
 
@@ -409,9 +452,9 @@ pub(crate) struct RawSubtreeCursor {
 }
 
 impl RawSubtreeCursor {
-    pub(crate) fn new(node_offset: usize) -> Self {
+    pub(crate) const fn new(node_offset: u32) -> Self {
         Self {
-            cursor: RawCursor::from_usize(node_offset),
+            cursor: RawCursor::new(node_offset),
             depth: 0,
             state: RawSubtreeCursorState::InsideNodes,
         }
