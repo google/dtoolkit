@@ -6,7 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use dtoolkit::error::PropertyError;
 use dtoolkit::fdt::Fdt;
+use dtoolkit::fdt_mut::FdtMut;
 #[cfg(feature = "write")]
 use dtoolkit::model::DeviceTree;
 use dtoolkit::standard::{NodeStandard, TreeStandard};
@@ -255,4 +257,77 @@ fn node_standard<'a, T: Tree<'a>>(tree: T) {
     assert!(!l2.is_compatible("arm,cortex-a9"));
     assert!(l2.compatible().is_none());
     assert_eq!(l2.model().expect("model should be valid"), None);
+}
+
+#[test]
+fn phandle_lookup_fdt() {
+    let dtb = build_phandle_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    check_phandle_lookup(fdt);
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn phandle_lookup_model() {
+    let dtb = build_phandle_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    check_phandle_lookup(&tree);
+}
+
+fn check_phandle_lookup<'a, T: Tree<'a>>(tree: T) {
+    // phandle takes precedence over linux,phandle
+    let both = tree.find_node("/both").expect("/both should exist");
+    assert_eq!(both.phandle(), Ok(Some(10)));
+
+    // linux,phandle fallback when phandle is absent
+    let legacy = tree.find_node("/legacy").expect("/legacy should exist");
+    assert_eq!(legacy.phandle(), Ok(Some(20)));
+
+    // malformed phandle returns error instead of silently falling back
+    let bad = tree.find_node("/bad").expect("/bad should exist");
+    assert_eq!(bad.phandle(), Err(PropertyError::InvalidLength));
+
+    assert_eq!(tree.find_node_by_phandle(10).unwrap().name(), "both");
+    assert_eq!(tree.find_node_by_phandle(20).unwrap().name(), "legacy");
+    assert_eq!(tree.find_node_by_phandle(30).unwrap().name(), "serial@1000");
+    assert!(tree.find_node_by_phandle(99).is_none());
+    assert!(tree.find_node_by_phandle(0).is_none());
+    assert!(tree.find_node_by_phandle(u32::MAX).is_none());
+}
+
+fn build_phandle_dtb() -> Vec<u8> {
+    let mut buf = [0u8; 1024];
+    let mut fdt = FdtMut::create(buf.as_mut_slice()).expect("create should succeed");
+    {
+        let mut root = fdt.root_mut();
+
+        let mut both = root.add_child("both").expect("add /both");
+        both.add_property("phandle", 10u32).expect("add phandle");
+        both.add_property("linux,phandle", 11u32)
+            .expect("add linux,phandle");
+
+        let mut legacy = root.add_child("legacy").expect("add /legacy");
+        legacy
+            .add_property("linux,phandle", 20u32)
+            .expect("add linux,phandle");
+
+        let mut bad = root.add_child("bad").expect("add /bad");
+        bad.add_property("phandle", [1u8, 2]).expect("add bad");
+        bad.add_property("linux,phandle", 25u32)
+            .expect("add fallback");
+
+        let mut reserved = root.add_child("reserved").expect("add /reserved");
+        reserved.add_property("phandle", 0u32).expect("add 0");
+
+        let mut max_ph = root.add_child("max-phandle").expect("add /max-phandle");
+        max_ph
+            .add_property("phandle", u32::MAX)
+            .expect("add u32::MAX");
+
+        let mut soc = root.add_child("soc").expect("add /soc");
+        let mut serial = soc.add_child("serial@1000").expect("add /soc/serial@1000");
+        serial.add_property("phandle", 30u32).expect("add phandle");
+    }
+    fdt.as_read_only().data().to_vec()
 }

@@ -321,6 +321,12 @@ pub trait Tree<'a>: Copy {
         }
         Some(current_node)
     }
+
+    #[doc(hidden)]
+    #[must_use]
+    fn find_node_by_phandle_impl(self, phandle: u32) -> Option<Self::Node> {
+        standard::find_phandle_default(self, phandle)
+    }
 }
 
 /// A device tree node.
