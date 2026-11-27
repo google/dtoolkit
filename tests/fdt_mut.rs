@@ -1984,6 +1984,70 @@ fn set_property_errors_leave_blob_unchanged() {
     assert_eq!(fdt.as_read_only().data(), dtb);
 }
 
+#[test]
+fn find_or_add_child_finds_existing_child() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut buf = [0u8; TEST_BUF_LEN];
+    buf[..dtb.len()].copy_from_slice(dtb);
+
+    let mut fdt = FdtMut::new(buf.as_mut_slice()).unwrap();
+    let mut root = fdt.root_mut();
+
+    assert_eq!(root.find_or_add_child("child1").unwrap().name(), "child1");
+    assert_eq!(
+        root.find_or_add_child("child2").unwrap().name(),
+        "child2@42"
+    );
+    assert_eq!(
+        root.find_or_add_child("child2@42").unwrap().name(),
+        "child2@42"
+    );
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn find_or_add_child_creates_missing_child() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut buf = [0u8; TEST_BUF_LEN];
+    buf[..dtb.len()].copy_from_slice(dtb);
+
+    let mut fdt = FdtMut::new(buf.as_mut_slice()).unwrap();
+    let mut root = fdt.root_mut();
+
+    let mut chosen = root.find_or_add_child("chosen").unwrap();
+    assert_eq!(chosen.name(), "chosen");
+    chosen.set_property("bootargs", "ok").unwrap();
+    assert_eq!(
+        root.find_or_add_child("chosen")
+            .unwrap()
+            .property("bootargs")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "ok"
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn find_or_add_child_errors_leave_blob_unchanged() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut tight = dtb.to_vec();
+    let mut fdt = FdtMut::new(tight.as_mut_slice()).unwrap();
+
+    for invalid in ["", "bad name", "cpu@"] {
+        assert_eq!(
+            fdt.root_mut().find_or_add_child(invalid).unwrap_err(),
+            FdtMutError::InvalidNodeName
+        );
+    }
+    assert!(matches!(
+        fdt.root_mut().find_or_add_child("brand-new").unwrap_err(),
+        FdtMutError::Resize(BufferError::OutOfSpace { .. })
+    ));
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
 #[repr(C)]
 struct RawHeaderLayout {
     magic: u32,

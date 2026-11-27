@@ -372,13 +372,68 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// assert!(parent.child("new-child").is_some());
     /// ```
     pub fn add_child(&mut self, name: &str) -> Result<FdtNodeMut<'_, B>, FdtMutError> {
-        if !crate::validate::is_valid_node_name(name, false) {
-            return Err(FdtMutError::InvalidNodeName);
-        }
+        Self::validate_node_name(name)?;
         if self.child(name).is_some() {
             return Err(FdtMutError::DuplicateNode);
         }
+        self.insert_child(name)
+    }
 
+    /// Returns a mutable handle to an existing child matching `name` (using
+    /// the same name-matching rules as [`Node::child`]), or adds a new empty
+    /// child named `name` if none exists.
+    ///
+    /// Leaves the FDT unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidNodeName`] if `name` is empty or not a
+    /// valid device tree node name.
+    ///
+    /// Returns [`FdtMutError::Resize`] if adding a new child requires resizing
+    /// the buffer and that fails, or if the resulting FDT size exceeds
+    /// `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Node;
+    /// use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtMut};
+    ///
+    /// let mut buf = [0u8; EMPTY_FDT_SIZE + 128];
+    /// let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// let chosen = root.find_or_add_child("chosen").unwrap();
+    /// assert_eq!(chosen.name(), "chosen");
+    /// let same = root.find_or_add_child("chosen").unwrap();
+    /// assert_eq!(same.name(), "chosen");
+    /// assert_eq!(root.children().count(), 1);
+    /// ```
+    pub fn find_or_add_child(&mut self, name: &str) -> Result<FdtNodeMut<'_, B>, FdtMutError> {
+        Self::validate_node_name(name)?;
+        if let Some(child) = self.as_read_only().child(name) {
+            return Ok(FdtNodeMut::new(
+                self.data,
+                child.offset,
+                child.parent_address_space,
+            ));
+        }
+        self.insert_child(name)
+    }
+
+    fn validate_node_name(name: &str) -> Result<(), FdtMutError> {
+        if !crate::validate::is_valid_node_name(name, false) {
+            return Err(FdtMutError::InvalidNodeName);
+        }
+        Ok(())
+    }
+
+    fn insert_child(&mut self, name: &str) -> Result<FdtNodeMut<'_, B>, FdtMutError> {
         let node = self.as_read_only();
         let parent_address_space = node.address_space();
         let end_offset = RawSubtreeCursor::new(self.offset)
