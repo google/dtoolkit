@@ -22,7 +22,7 @@ pub use self::ranges::Range;
 pub use self::reg::Reg;
 pub use self::status::Status;
 use crate::error::{PropertyError, StandardError};
-use crate::{Node, Property, Tree};
+use crate::{FromPropertyValue, Node, Property, Tree};
 
 pub(crate) const DEFAULT_ADDRESS_CELLS: u32 = 2;
 pub(crate) const DEFAULT_SIZE_CELLS: u32 = 1;
@@ -238,10 +238,14 @@ pub trait NodeStandard<'a>: Node<'a> {
     /// properties.
     #[must_use]
     fn address_space(self) -> AddressSpaceProperties {
-        AddressSpaceProperties {
-            address_cells: self.address_cells().unwrap_or(DEFAULT_ADDRESS_CELLS),
-            size_cells: self.size_cells().unwrap_or(DEFAULT_SIZE_CELLS),
+        let mut tracker = AddressSpaceTracker::default();
+        for prop in self.properties() {
+            tracker.observe(prop.name().as_bytes(), prop.value());
+            if tracker.is_complete() {
+                break;
+            }
         }
+        tracker.finish()
     }
 
     /// Returns the value of the standard `virtual-reg` property.
@@ -403,6 +407,40 @@ impl Default for AddressSpaceProperties {
         Self {
             address_cells: DEFAULT_ADDRESS_CELLS,
             size_cells: DEFAULT_SIZE_CELLS,
+        }
+    }
+}
+
+/// Accumulates `#address-cells` and `#size-cells` from a single property pass.
+#[derive(Default)]
+pub(crate) struct AddressSpaceTracker {
+    address_cells: Option<u32>,
+    size_cells: Option<u32>,
+}
+
+impl AddressSpaceTracker {
+    pub(crate) fn observe(&mut self, name: &[u8], value: &[u8]) {
+        match name {
+            b"#address-cells" if self.address_cells.is_none() => {
+                self.address_cells =
+                    Some(u32::from_property_value(value).unwrap_or(DEFAULT_ADDRESS_CELLS));
+            }
+            b"#size-cells" if self.size_cells.is_none() => {
+                self.size_cells =
+                    Some(u32::from_property_value(value).unwrap_or(DEFAULT_SIZE_CELLS));
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) const fn is_complete(&self) -> bool {
+        self.address_cells.is_some() && self.size_cells.is_some()
+    }
+
+    pub(crate) fn finish(self) -> AddressSpaceProperties {
+        AddressSpaceProperties {
+            address_cells: self.address_cells.unwrap_or(DEFAULT_ADDRESS_CELLS),
+            size_cells: self.size_cells.unwrap_or(DEFAULT_SIZE_CELLS),
         }
     }
 }

@@ -107,19 +107,22 @@ impl RawCursor {
         RawProperty::new(fdt, self.offset, header.nameoff(), header.len())
     }
 
+    #[inline]
+    fn read_begin_node(self, fdt: Fdt<'_>) -> Result<RawBeginNode, FdtParseError> {
+        let name_start = self.offset() + FDT_TAGSIZE;
+        let end = fdt.find_string_end(name_start)?;
+        let name_len = end - name_start - 1;
+        Ok(RawBeginNode {
+            offset: self.offset,
+            name_len: checked_u32(name_len, FdtErrorKind::InvalidLength, name_start)?,
+        })
+    }
+
     fn decode_token(self, fdt: Fdt<'_>, token: FdtToken) -> Result<RawFdtEvent, FdtParseError> {
-        let (offset, offset_u32) = (self.offset(), self.offset);
+        let offset_u32 = self.offset;
         match token {
             FdtToken::Nop => unreachable!("unbounded NOP skip stops at a non-NOP token"),
-            FdtToken::BeginNode => {
-                let name_start = offset + FDT_TAGSIZE;
-                let end = fdt.find_string_end(name_start)?;
-                let name_len = end - name_start - 1;
-                Ok(RawFdtEvent::BeginNode(RawBeginNode {
-                    offset: offset_u32,
-                    name_len: checked_u32(name_len, FdtErrorKind::InvalidLength, name_start)?,
-                }))
-            }
+            FdtToken::BeginNode => Ok(RawFdtEvent::BeginNode(self.read_begin_node(fdt)?)),
             FdtToken::Prop => Ok(RawFdtEvent::Property(self.read_property(fdt)?)),
             FdtToken::EndNode => Ok(RawFdtEvent::EndNode(offset_u32)),
             FdtToken::End => Ok(RawFdtEvent::End(offset_u32)),
@@ -204,6 +207,15 @@ impl RawCursor {
         }
     }
 
+    /// Peeks the next child node header without re-reading its tag token.
+    fn peek_child_node(&mut self, fdt: Fdt<'_>) -> Result<Option<RawBeginNode>, FdtParseError> {
+        if self.peek_child(fdt)?.is_some() {
+            Ok(Some(self.read_begin_node(fdt)?))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Skips consecutive `FDT_PROP` (and NOP) tokens.
     fn skip_properties(&mut self, fdt: Fdt<'_>) -> Result<(), FdtParseError> {
         while self.next_property(fdt)?.is_some() {}
@@ -271,6 +283,10 @@ pub(crate) struct RawBeginNode {
 impl RawBeginNode {
     pub(crate) const fn offset(self) -> usize {
         self.offset as usize
+    }
+
+    pub(crate) const fn offset_u32(self) -> u32 {
+        self.offset
     }
 
     pub(crate) const fn name_offset(self) -> usize {
@@ -423,6 +439,28 @@ impl CursorState {
         self.step(
             fdt,
             |parent| RawCursor::node_children(fdt, parent),
+            |c| c.skip_node(fdt),
+            |c| c.peek_child(fdt),
+        )
+    }
+
+    /// Like [`Self::next_child`], but also decodes the child's
+    /// [`RawBeginNode`].
+    pub(crate) fn next_child_node(&mut self, fdt: Fdt<'_>) -> Option<RawBeginNode> {
+        self.step(
+            fdt,
+            |parent| RawCursor::node_children(fdt, parent),
+            |c| c.skip_node(fdt),
+            |c| c.peek_child_node(fdt),
+        )
+    }
+
+    /// Like [`Self::next_child`], but `Start` holds the offset of the first
+    /// child (or `FDT_END_NODE`) rather than the parent node.
+    pub(crate) fn next_child_from_first(&mut self, fdt: Fdt<'_>) -> Option<u32> {
+        self.step(
+            fdt,
+            |first_child| Ok(RawCursor::new(first_child)),
             |c| c.skip_node(fdt),
             |c| c.peek_child(fdt),
         )

@@ -15,7 +15,7 @@ use crate::Node;
 use crate::fdt::event::FdtEventIter;
 use crate::fdt::property::{FdtPropIter, FdtProperty};
 use crate::fdt::raw::RawCursor;
-use crate::standard::{AddressSpaceProperties, NodeStandard};
+use crate::standard::{AddressSpaceProperties, AddressSpaceTracker};
 use crate::util::write_indent;
 
 /// A node in a flattened device tree.
@@ -59,7 +59,8 @@ impl<'a> Node<'a> for FdtNode<'a> {
     /// [`Fdt::new_unchecked`] or [`Fdt::from_raw_unchecked`] and the FDT is not
     /// valid.
     fn children(self) -> private::FdtChildIter<'a> {
-        private::FdtChildIter::new(self.fdt, self.offset, self.address_space())
+        let (address_space, first_child) = self.address_space_and_first_child();
+        private::FdtChildIter::from_first_child(self.fdt, first_child.offset_u32(), address_space)
     }
 
     fn parent_address_space(self) -> AddressSpaceProperties {
@@ -74,6 +75,23 @@ impl<'a> FdtNode<'a> {
             offset,
             parent_address_space: AddressSpaceProperties::default(),
         }
+    }
+
+    /// Reads `#address-cells` and `#size-cells` while advancing past all
+    /// properties to the node's first child (or `FDT_END_NODE`) in one pass.
+    pub(crate) fn address_space_and_first_child(self) -> (AddressSpaceProperties, RawCursor) {
+        let mut cursor = RawCursor::node_body(self.fdt, self.offset).expect("Fdt should be valid");
+        let mut tracker = AddressSpaceTracker::default();
+        while let Some(prop) = cursor.next_property(self.fdt).expect("Fdt should be valid") {
+            if !tracker.is_complete() {
+                let name = self
+                    .fdt
+                    .string_bytes(prop.nameoff() as usize)
+                    .expect("Fdt should be valid");
+                tracker.observe(name, prop.value(self.fdt));
+            }
+        }
+        (tracker.finish(), cursor)
     }
 
     /// Returns the byte offset of this node's `FDT_BEGIN_NODE` tag relative to
@@ -220,14 +238,14 @@ pub(crate) mod private {
     }
 
     impl<'a> FdtChildIter<'a> {
-        pub(super) const fn new(
+        pub(super) const fn from_first_child(
             fdt: Fdt<'a>,
-            parent_offset: u32,
+            first_child_offset: u32,
             parent_address_space: AddressSpaceProperties,
         ) -> Self {
             Self {
                 fdt,
-                state: CursorState::Start(parent_offset),
+                state: CursorState::Start(first_child_offset),
                 parent_address_space,
             }
         }
@@ -237,7 +255,7 @@ pub(crate) mod private {
         type Item = FdtNode<'a>;
 
         fn next(&mut self) -> Option<Self::Item> {
-            let offset = self.state.next_child(self.fdt)?;
+            let offset = self.state.next_child_from_first(self.fdt)?;
             Some(FdtNode {
                 fdt: self.fdt,
                 offset,

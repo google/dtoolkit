@@ -39,10 +39,11 @@ use zerocopy_derive::*;
 pub use self::event::{FdtEvent, FdtEventIter};
 pub use self::node::FdtNode;
 pub use self::property::FdtProperty;
-use self::raw::{RawCursor, RawSubtreeCursor, RawSubtreeEvent};
+use self::raw::{CursorState, RawCursor, RawSubtreeCursor, RawSubtreeEvent};
+use crate::Tree;
 use crate::error::{FdtErrorKind, FdtParseError};
 use crate::memreserve::{MemoryReservation, RawMemoryReservation};
-use crate::{Node, Tree};
+use crate::standard::AddressSpaceProperties;
 
 /// Version of the FDT specification supported by this library.
 pub(crate) const FDT_VERSION: u32 = 17;
@@ -313,6 +314,46 @@ impl ValidatedStringsCache {
     }
 }
 
+/// Fixed-depth cache of ancestor `FDT_BEGIN_NODE` offsets recorded during a
+/// single-pass `RawSubtreeCursor` walk, falling back to a rescan past
+/// [`DEFAULT_MAX_DEPTH`].
+struct AncestorStack {
+    offsets: [u32; DEFAULT_MAX_DEPTH],
+}
+
+impl AncestorStack {
+    const fn new() -> Self {
+        Self {
+            offsets: [0; DEFAULT_MAX_DEPTH],
+        }
+    }
+
+    fn record(&mut self, depth: usize, offset: u32) {
+        if let Some(slot) = self.offsets.get_mut(depth) {
+            *slot = offset;
+        }
+    }
+
+    fn node_with_parent<'a>(&self, fdt: Fdt<'a>, node_abs: u32, node_depth: usize) -> FdtNode<'a> {
+        let Some(parent_depth) = node_depth.checked_sub(1) else {
+            return fdt.root();
+        };
+        let parent_abs = self
+            .offsets
+            .get(parent_depth)
+            .copied()
+            .unwrap_or_else(|| fdt.ancestor_at_depth(node_abs, parent_depth));
+        let parent_address_space = FdtNode::new(fdt, parent_abs)
+            .address_space_and_first_child()
+            .0;
+        FdtNode {
+            fdt,
+            offset: node_abs,
+            parent_address_space,
+        }
+    }
+}
+
 impl<'a> Tree<'a> for Fdt<'a> {
     type Node = FdtNode<'a>;
 
@@ -322,6 +363,36 @@ impl<'a> Tree<'a> for Fdt<'a> {
             .skip_nops_up_to(self, usize::MAX)
             .expect("Fdt should be valid");
         FdtNode::new(self, cursor.offset_u32())
+    }
+
+    fn find_node(self, path: &str) -> Option<FdtNode<'a>> {
+        if !path.starts_with('/') {
+            return None;
+        }
+        let mut current_offset = self.root().offset;
+        let mut parent_offset = None;
+
+        for component in path.split('/').filter(|s| !s.is_empty()) {
+            parent_offset = Some(current_offset);
+            let component_bytes = component.as_bytes();
+            let mut children = CursorState::Start(current_offset);
+            current_offset = loop {
+                let child = children.next_child_node(self)?;
+                if crate::util::node_name_bytes_matches(child.name_bytes(self), component_bytes) {
+                    break child.offset_u32();
+                }
+            };
+        }
+
+        let parent_address_space = match parent_offset {
+            Some(off) => FdtNode::new(self, off).address_space_and_first_child().0,
+            None => AddressSpaceProperties::default(),
+        };
+        Some(FdtNode {
+            fdt: self,
+            offset: current_offset,
+            parent_address_space,
+        })
     }
 }
 
@@ -944,23 +1015,55 @@ impl<'a> Fdt<'a> {
     /// ```
     #[must_use]
     pub fn node_at_offset(self, offset: usize) -> Option<FdtNode<'a>> {
-        let struct_size = self.header().size_dt_struct() as usize;
+        let header = self.header();
+        let struct_size = header.size_dt_struct() as usize;
         if offset >= struct_size || !offset.is_multiple_of(FDT_TAGSIZE) {
             return None;
         }
 
-        let mut current = self.root();
-        loop {
-            if current.offset() == offset {
-                return Some(current);
-            }
-            // Find the last direct child starting at or before `offset`.
-            let child = current
-                .children()
-                .take_while(|c| c.offset() <= offset)
-                .last()?;
-            current = child;
+        let target_abs = header
+            .off_dt_struct()
+            .checked_add(u32::try_from(offset).ok()?)?;
+        let root_abs = self.root().offset;
+        if target_abs < root_abs {
+            return None;
         }
+
+        let mut ancestors = AncestorStack::new();
+        let mut cursor = RawSubtreeCursor::new(root_abs);
+        let target_depth = loop {
+            let (event, depth) = cursor.next_event(self).expect("Fdt should be valid")?;
+            if let RawSubtreeEvent::BeginNode(node) = event {
+                let off = node.offset_u32();
+                if off == target_abs {
+                    break depth;
+                }
+                if off > target_abs {
+                    return None;
+                }
+                ancestors.record(depth, off);
+            }
+        };
+
+        Some(ancestors.node_with_parent(self, target_abs, target_depth))
+    }
+
+    fn ancestor_at_depth(self, target_abs: u32, parent_depth: usize) -> u32 {
+        let root_abs = self.root().offset;
+        let mut last_parent = root_abs;
+        let mut cursor = RawSubtreeCursor::new(root_abs);
+        while let Some((event, depth)) = cursor.next_event(self).expect("Fdt should be valid") {
+            if let RawSubtreeEvent::BeginNode(node) = event {
+                let off = node.offset_u32();
+                if off >= target_abs {
+                    break;
+                }
+                if depth == parent_depth {
+                    last_parent = off;
+                }
+            }
+        }
+        last_parent
     }
 
     /// Returns an iterator over the events in the structure block of the
@@ -1137,6 +1240,7 @@ impl Display for Fdt<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Node;
     use crate::error::FdtErrorKind;
 
     const FDT_HEADER_OK: &[u8] = &[
@@ -1833,6 +1937,55 @@ mod tests {
                 FdtErrorKind::InvalidPropertyName,
                 prop_off + core::mem::offset_of!(FdtPropertyHeader, nameoff),
             )
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn node_at_offset_deep_fallback_resolves_parent_address_space() {
+        const DEPTH: usize = DEFAULT_MAX_DEPTH + 4;
+        let cell_len = u32::try_from(size_of::<u32>()).unwrap();
+        let mut s = Vec::new();
+        let strings = b"#address-cells\0#size-cells\0";
+        let size_cells_off = u32::try_from(b"#address-cells\0".len()).unwrap();
+
+        // root
+        s.extend_from_slice(&FDT_BEGIN_NODE.to_be_bytes());
+        s.extend_from_slice(&[0u8; FDT_TAGSIZE]);
+        let mut leaf_rel_off = 0usize;
+        for level in 0..DEPTH {
+            if level == DEPTH - 1 {
+                leaf_rel_off = s.len();
+            }
+            s.extend_from_slice(&FDT_BEGIN_NODE.to_be_bytes());
+            s.extend_from_slice(b"n\0\0\0");
+            if level == DEPTH - 2 {
+                // parent of deepest node uses (1, 0) cells
+                s.extend_from_slice(&FDT_PROP.to_be_bytes());
+                s.extend_from_slice(&cell_len.to_be_bytes());
+                s.extend_from_slice(&0u32.to_be_bytes());
+                s.extend_from_slice(&1u32.to_be_bytes());
+                s.extend_from_slice(&FDT_PROP.to_be_bytes());
+                s.extend_from_slice(&cell_len.to_be_bytes());
+                s.extend_from_slice(&size_cells_off.to_be_bytes());
+                s.extend_from_slice(&0u32.to_be_bytes());
+            }
+        }
+        for _ in 0..=DEPTH {
+            s.extend_from_slice(&FDT_END_NODE.to_be_bytes());
+        }
+        s.extend_from_slice(&FDT_END.to_be_bytes());
+
+        let blob = build_raw_blob(&s, strings);
+        let fdt =
+            Fdt::with_options(&blob, FdtOptions::new().max_depth(DEFAULT_MAX_DEPTH * 2)).unwrap();
+        let leaf = fdt.node_at_offset(leaf_rel_off).unwrap();
+        assert_eq!(
+            leaf.parent_address_space(),
+            AddressSpaceProperties {
+                address_cells: 1,
+                size_cells: 0,
+            }
         );
     }
 

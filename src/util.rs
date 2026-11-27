@@ -5,20 +5,29 @@ pub(crate) const HASH_MULT: u32 = 0x9e37_79b1;
 
 #[must_use]
 pub(crate) fn name_without_address(name: &str) -> &str {
-    if let Some((name, _)) = name.split_once('@') {
-        name
+    name.split_once('@').map_or(name, |(base, _)| base)
+}
+
+#[must_use]
+pub(crate) fn name_without_address_bytes(name: &[u8]) -> &[u8] {
+    match name.iter().position(|&b| b == b'@') {
+        Some(at) => &name[..at],
+        None => name,
+    }
+}
+
+#[must_use]
+pub(crate) fn node_name_bytes_matches(node_name: &[u8], query: &[u8]) -> bool {
+    if query.contains(&b'@') {
+        node_name == query
     } else {
-        name
+        name_without_address_bytes(node_name) == query
     }
 }
 
 #[must_use]
 pub(crate) fn node_name_matches(node_name: &str, query: &str) -> bool {
-    if query.contains('@') {
-        node_name == query
-    } else {
-        name_without_address(node_name) == query
-    }
+    node_name_bytes_matches(node_name.as_bytes(), query.as_bytes())
 }
 
 macro_rules! impl_read_only_node_methods {
