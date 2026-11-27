@@ -2409,6 +2409,30 @@ fn add_memory_reservation_out_of_space_leaves_blob_unchanged() {
     assert_eq!(fdt_tight.as_read_only().data(), snapshot.as_slice());
 }
 
+#[test]
+fn compact_reclaims_memreserve_gap() {
+    use dtoolkit::memreserve::MemoryReservation;
+
+    let mut buf = [0u8; EMPTY_FDT_SIZE + 128];
+    let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+    let r0 = MemoryReservation::new(0x1000, 0x1000).unwrap();
+    fdt.add_memory_reservation(r0).unwrap();
+    fdt.root_mut().add_property("kept", "ok").unwrap();
+    let size_with_rsv = fdt.as_read_only().data().len();
+
+    assert_eq!(fdt.remove_memory_reservation(0), Some(r0));
+    assert_eq!(fdt.as_read_only().data().len(), size_with_rsv);
+    fdt.compact();
+
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(ro.data().len(), size_with_rsv - 2 * size_of::<u64>());
+    assert_eq!(ro.memory_reservations().count(), 0);
+    assert_eq!(
+        ro.root().property("kept").unwrap().value_as::<&str>(),
+        Ok("ok")
+    );
+}
+
 struct CountingBuffer<B> {
     inner: B,
     resize_calls: usize,
