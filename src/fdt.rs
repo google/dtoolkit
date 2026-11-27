@@ -278,6 +278,41 @@ impl TryFrom<u32> for FdtToken {
     }
 }
 
+/// Fixed-size direct-mapped cache of validated `dt_strings` offsets during
+/// [`Fdt::validate`], covering the full `u32` offset space in 256 bytes of
+/// stack without heap allocation.
+struct ValidatedStringsCache {
+    // stores `nameoff + 1` (`0` = empty)
+    slots: [u32; Self::SLOTS],
+}
+
+impl ValidatedStringsCache {
+    const SLOTS: usize = 64;
+    const SLOT_SHIFT: u32 = u32::BITS - Self::SLOTS.trailing_zeros();
+
+    const fn new() -> Self {
+        Self {
+            slots: [0; Self::SLOTS],
+        }
+    }
+
+    const fn slot_index(nameoff: u32) -> usize {
+        (nameoff.wrapping_mul(crate::util::HASH_MULT) >> Self::SLOT_SHIFT) as usize
+    }
+
+    fn contains(&self, nameoff: u32) -> bool {
+        nameoff
+            .checked_add(1)
+            .is_some_and(|tag| self.slots[Self::slot_index(nameoff)] == tag)
+    }
+
+    fn insert(&mut self, nameoff: u32) {
+        if let Some(tag) = nameoff.checked_add(1) {
+            self.slots[Self::slot_index(nameoff)] = tag;
+        }
+    }
+}
+
 impl<'a> Tree<'a> for Fdt<'a> {
     type Node = FdtNode<'a>;
 
@@ -675,6 +710,7 @@ impl<'a> Fdt<'a> {
         options: &FdtOptions,
     ) -> Result<usize, FdtParseError> {
         let mut cursor = RawSubtreeCursor::new(start_offset);
+        let mut validated_strings = ValidatedStringsCache::new();
 
         while let Some((event, depth)) = cursor.next_event(self)? {
             match event {
@@ -701,21 +737,25 @@ impl<'a> Fdt<'a> {
                     }
                 }
                 RawSubtreeEvent::Property(prop) => {
-                    let raw = self.string_bytes(prop.nameoff() as usize)?;
-                    if !crate::validate::is_valid_property_name_bytes(
-                        raw,
-                        options.strict_name_length,
-                    ) {
-                        if core::str::from_utf8(raw).is_err() {
+                    if !validated_strings.contains(prop.nameoff()) {
+                        let raw = self.string_bytes(prop.nameoff() as usize)?;
+                        if !crate::validate::is_valid_property_name_bytes(
+                            raw,
+                            options.strict_name_length,
+                        ) {
+                            if core::str::from_utf8(raw).is_err() {
+                                return Err(FdtParseError::new(
+                                    FdtErrorKind::InvalidString,
+                                    self.header().off_dt_strings() as usize
+                                        + prop.nameoff() as usize,
+                                ));
+                            }
                             return Err(FdtParseError::new(
-                                FdtErrorKind::InvalidString,
-                                self.header().off_dt_strings() as usize + prop.nameoff() as usize,
+                                FdtErrorKind::InvalidPropertyName,
+                                prop.offset() + core::mem::offset_of!(FdtPropertyHeader, nameoff),
                             ));
                         }
-                        return Err(FdtParseError::new(
-                            FdtErrorKind::InvalidPropertyName,
-                            prop.offset() + core::mem::offset_of!(FdtPropertyHeader, nameoff),
-                        ));
+                        validated_strings.insert(prop.nameoff());
                     }
                 }
                 RawSubtreeEvent::EndNode => {}
@@ -1759,6 +1799,40 @@ mod tests {
         assert_eq!(
             Fdt::new(&build_raw_blob(&s, &[])).unwrap_err(),
             FdtParseError::new(FdtErrorKind::InvalidLength, off_dt_strings)
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn property_name_at_large_string_offset_validated() {
+        let padding_len = 70_000usize;
+        let nameoff = u32::try_from(padding_len).unwrap();
+
+        let mut s = Vec::new();
+        s.extend_from_slice(&FDT_BEGIN_NODE.to_be_bytes());
+        s.extend_from_slice(&[0u8; FDT_TAGSIZE]);
+        let prop_off = size_of::<FdtHeader>() + size_of::<RawMemoryReservation>() + s.len();
+        // reference the same high offset twice to exercise cache hit path
+        for _ in 0..2 {
+            s.extend_from_slice(&FDT_PROP.to_be_bytes());
+            s.extend_from_slice(&0u32.to_be_bytes());
+            s.extend_from_slice(&nameoff.to_be_bytes());
+        }
+        s.extend_from_slice(&FDT_END_NODE.to_be_bytes());
+        s.extend_from_slice(&FDT_END.to_be_bytes());
+
+        let mut strings_valid = alloc::vec![0u8; padding_len];
+        strings_valid.extend_from_slice(b"valid-prop\0");
+        assert!(Fdt::new(&build_raw_blob(&s, &strings_valid)).is_ok());
+
+        let mut strings_invalid = alloc::vec![0u8; padding_len];
+        strings_invalid.extend_from_slice(b"bad prop\0");
+        assert_eq!(
+            Fdt::new(&build_raw_blob(&s, &strings_invalid)).unwrap_err(),
+            FdtParseError::new(
+                FdtErrorKind::InvalidPropertyName,
+                prop_off + core::mem::offset_of!(FdtPropertyHeader, nameoff),
+            )
         );
     }
 

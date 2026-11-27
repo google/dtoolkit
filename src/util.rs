@@ -1,5 +1,8 @@
 use core::fmt::{self, Write};
 
+/// Golden-ratio 32-bit multiplicative hash constant (`floor(2^32 / phi)`).
+pub(crate) const HASH_MULT: u32 = 0x9e37_79b1;
+
 #[must_use]
 pub(crate) fn name_without_address(name: &str) -> &str {
     if let Some((name, _)) = name.split_once('@') {
