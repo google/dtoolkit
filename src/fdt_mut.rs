@@ -375,19 +375,23 @@ impl<B: FdtBuffer> FdtMut<B> {
         Ok(())
     }
 
+    /// Resizes the backing buffer to `new_len` and updates `header.totalsize`.
+    fn set_blob_len(&mut self, new_len: u32) -> Result<(), BufferError> {
+        self.data.try_resize(new_len as usize)?;
+        self.header_mut().totalsize.set(new_len);
+        Ok(())
+    }
+
     /// Ensures the underlying buffer and `totalsize` are large enough to hold
     /// at least `required_size` bytes, dynamically expanding and updating
     /// the header where necessary.
     fn ensure_totalsize(&mut self, required_size: u64) -> Result<(), BufferError> {
-        let old_size = self.data.data().len() as u64;
-        if required_size > old_size {
-            let required_u32 =
-                u32::try_from(required_size).map_err(|_| BufferError::FdtLimitExceeded {
-                    requested: required_size,
-                })?;
-            self.data.try_resize(required_u32 as usize)?;
-            let header = self.header_mut();
-            header.totalsize.set(required_u32);
+        let required_u32 =
+            u32::try_from(required_size).map_err(|_| BufferError::FdtLimitExceeded {
+                requested: required_size,
+            })?;
+        if (required_u32 as usize) > self.data.data().len() {
+            self.set_blob_len(required_u32)?;
         }
         Ok(())
     }
@@ -461,23 +465,24 @@ impl<B: FdtBuffer> FdtMut<B> {
         self.copy_compacted_run(run_start, cursor.offset(), &mut write_offset);
 
         let new_size_dt_struct = write_offset - off_dt_struct;
-        let bytes_saved = size_dt_struct
-            .checked_sub(new_size_dt_struct)
-            .expect("compacted struct block should not exceed size_dt_struct");
+        let new_totalsize = write_offset + size_dt_strings;
 
-        if bytes_saved == 0 {
+        if new_size_dt_struct == size_dt_struct
+            && off_dt_strings == write_offset
+            && self.data.data().len() == new_totalsize
+        {
             return;
         }
 
-        // Shift strings block left
-        let strings_start = off_dt_strings;
-        let strings_end = strings_start + size_dt_strings;
+        if off_dt_strings != write_offset {
+            let strings_start = off_dt_strings;
+            let strings_end = strings_start + size_dt_strings;
 
-        self.data
-            .data_mut()
-            .copy_within(strings_start..strings_end, write_offset);
+            self.data
+                .data_mut()
+                .copy_within(strings_start..strings_end, write_offset);
+        }
 
-        // Update header
         let header = self.header_mut();
         header
             .size_dt_struct
@@ -486,13 +491,9 @@ impl<B: FdtBuffer> FdtMut<B> {
             .off_dt_strings
             .set(u32::try_from(write_offset).expect("strings offset should fit in u32"));
 
-        let new_totalsize =
-            u32::try_from(write_offset + size_dt_strings).expect("new totalsize should fit in u32");
-        header.totalsize.set(new_totalsize);
-
-        // Truncate buffer
-        self.data
-            .try_resize(new_totalsize as usize)
+        let new_totalsize_u32 =
+            u32::try_from(new_totalsize).expect("new totalsize should fit in u32");
+        self.set_blob_len(new_totalsize_u32)
             .expect("shrinking is infallible");
     }
 

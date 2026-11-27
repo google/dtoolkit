@@ -1571,3 +1571,27 @@ fn child_mut_matches_without_unit_address() {
     assert!(root.remove_child("child2"));
     assert!(root.child("child2").is_none());
 }
+
+#[test]
+fn compact_strips_trailing_padding_without_nops() {
+    let dtb = include_bytes!("dtb/test.dtb");
+    let mut data = dtb.to_vec();
+    data.extend_from_slice(&[0u8; 32]);
+    let new_totalsize = u32::try_from(data.len()).unwrap();
+    write_header_field(&mut data, HeaderField::Totalsize, new_totalsize);
+
+    let mut fdt = FdtMut::new(data.as_mut_slice()).unwrap();
+    fdt.compact();
+    assert_eq!(fdt.as_read_only().data().len(), dtb.len());
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[derive(Clone, Copy)]
+enum HeaderField {
+    Totalsize = 1,
+}
+
+fn write_header_field(dtb: &mut [u8], field: HeaderField, value: u32) {
+    let off = (field as usize) * size_of::<u32>();
+    dtb[off..off + size_of::<u32>()].copy_from_slice(&value.to_be_bytes());
+}
