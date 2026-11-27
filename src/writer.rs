@@ -15,15 +15,15 @@ use core::fmt::{self, Debug, Formatter};
 
 use zerocopy::IntoBytes;
 
-use crate::ToPropertyValue;
 use crate::error::{BufferError, FdtWriterError};
 use crate::fdt::{
-    FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_TAGSIZE, Fdt, FdtHeader, FdtHeaderLayout,
-    FdtOptions, FdtPropertyHeader,
+    FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_TAGSIZE, Fdt, FdtEvent, FdtHeader, FdtHeaderLayout,
+    FdtNode, FdtOptions, FdtPropertyHeader,
 };
 use crate::fdt_mut::{EMPTY_FDT_SIZE, FdtBuffer, FdtMut};
 use crate::memreserve::{MemoryReservation, RawMemoryReservation};
 use crate::util::{const_u32, find_string_in_block};
+use crate::{Property, ToPropertyValue};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WriterState {
@@ -347,6 +347,40 @@ impl<B: FdtBuffer> FdtWriter<B> {
             self.cursor.state = WriterState::RootClosed;
         }
         Ok(())
+    }
+
+    /// Copies `node` and all of its properties and descendants into this
+    /// writer in a single non-recursive pass.
+    ///
+    /// If `node` is a root node (empty name), this must be called before
+    /// opening the root node; otherwise it must be called while a parent node
+    /// is open. Leaves the writer unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`FdtWriterError`] produced while emitting the subtree's
+    /// nodes and properties.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the source [`Fdt`] was constructed using an `*_unchecked`
+    /// constructor and is not valid.
+    pub fn copy_subtree(&mut self, node: FdtNode<'_>) -> Result<(), FdtWriterError> {
+        let saved = self.cursor;
+        let result = (|| {
+            for event in node.events() {
+                match event {
+                    FdtEvent::BeginNode { name, .. } => self.begin_node(name)?,
+                    FdtEvent::Property(prop) => self.property(prop.name(), prop.value())?,
+                    FdtEvent::EndNode { .. } => self.end_node()?,
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.cursor = saved;
+        }
+        result
     }
 
     /// Finalizes the FDT blob and returns it as an [`FdtMut`] backed by the

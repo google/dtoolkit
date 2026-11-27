@@ -373,3 +373,95 @@ fn try_finish_recovers_writer_on_error() {
         Ok("recovered")
     );
 }
+
+#[test]
+fn copy_subtree_extracts_nested_node_into_new_tree() {
+    let src_dtb = include_bytes!("dtb/test_standard.dtb");
+    let src_fdt = Fdt::new(src_dtb).unwrap();
+    let cpus = src_fdt.find_node("/cpus").unwrap();
+    let chosen = src_fdt.find_node("/chosen").unwrap();
+
+    let mut out_buf = [0u8; 4096];
+    let mut writer = FdtWriter::new(out_buf.as_mut_slice()).unwrap();
+    writer.begin_node("").unwrap();
+    writer.property("model", "extracted").unwrap();
+    writer.copy_subtree(cpus).unwrap();
+    writer.copy_subtree(chosen).unwrap();
+    writer.end_node().unwrap();
+
+    let fdt_mut = writer.finish().unwrap();
+    let dst_fdt = Fdt::new(fdt_mut.as_read_only().data()).unwrap();
+    assert_eq!(
+        dst_fdt.root().property("model").unwrap().value_as::<&str>(),
+        Ok("extracted")
+    );
+    assert_eq!(
+        dst_fdt.find_node("/cpus").unwrap().to_string(),
+        cpus.to_string()
+    );
+    assert_eq!(
+        dst_fdt.find_node("/chosen").unwrap().to_string(),
+        chosen.to_string()
+    );
+}
+
+#[test]
+fn copy_subtree_full_tree_round_trips_dts() {
+    for dtb in [
+        include_bytes!("dtb/test.dtb").as_slice(),
+        include_bytes!("dtb/test_children.dtb").as_slice(),
+        include_bytes!("dtb/test_children_nested.dtb").as_slice(),
+        include_bytes!("dtb/test_memreserve.dtb").as_slice(),
+        include_bytes!("dtb/test_pretty_print.dtb").as_slice(),
+        include_bytes!("dtb/test_props.dtb").as_slice(),
+        include_bytes!("dtb/test_standard.dtb").as_slice(),
+        include_bytes!("dtb/test_traversal.dtb").as_slice(),
+    ] {
+        let src = Fdt::new(dtb).unwrap();
+        let mut buf = vec![0u8; dtb.len() + 64];
+        let mut writer = FdtWriter::new(buf.as_mut_slice()).unwrap();
+        writer.set_boot_cpuid_phys(src.boot_cpuid_phys());
+        for rsv in src.memory_reservations() {
+            writer.add_memory_reservation(rsv).unwrap();
+        }
+        writer.copy_subtree(src.root()).unwrap();
+        let fdt_mut = writer.finish().unwrap();
+        let dst = Fdt::new(fdt_mut.as_read_only().data()).unwrap();
+        assert_eq!(dst.to_string(), src.to_string());
+    }
+}
+
+#[test]
+fn copy_subtree_failure_leaves_writer_unchanged() {
+    let src = Fdt::new(include_bytes!("dtb/test_traversal.dtb")).unwrap();
+    let deep = src.find_node("/a").unwrap();
+
+    let mut buf = [0u8; 256];
+    let mut writer =
+        FdtWriter::with_options(buf.as_mut_slice(), FdtOptions::new().max_depth(3)).unwrap();
+    writer.begin_node("").unwrap();
+    writer.property("kept", 1u32).unwrap();
+    // root (depth 1) + a (2) + b (3) + c (4) exceeds max_depth 3
+    assert_eq!(
+        writer.copy_subtree(deep),
+        Err(FdtWriterError::MaxDepthExceeded)
+    );
+    // writer state was rolled back, so adding a property still works
+    writer.property("after-rollback", 2u32).unwrap();
+    writer.end_node().unwrap();
+
+    let fdt_mut = writer.finish().unwrap();
+    let fdt = Fdt::new(fdt_mut.as_read_only().data()).unwrap();
+    assert_eq!(
+        fdt.root().property("kept").unwrap().value_as::<u32>(),
+        Ok(1)
+    );
+    assert_eq!(
+        fdt.root()
+            .property("after-rollback")
+            .unwrap()
+            .value_as::<u32>(),
+        Ok(2)
+    );
+    assert_eq!(fdt.root().children().count(), 0);
+}
