@@ -1586,12 +1586,162 @@ fn compact_strips_trailing_padding_without_nops() {
     assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
 }
 
+#[test]
+fn mutations_consume_trailing_slack() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut trailing = dtb.to_vec();
+    let trailing_len = dtb.len() + 256;
+    trailing.resize(trailing_len, 0);
+    write_header_field(
+        &mut trailing,
+        HeaderField::Totalsize,
+        u32::try_from(trailing_len).unwrap(),
+    );
+
+    let mut fdt = FdtMut::new(trailing.as_mut_slice()).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+    node.add_property("added-in-slack", "hello-slack").unwrap();
+    node.property_mut("str-prop")
+        .unwrap()
+        .set_value("much-longer-value-fitting-in-slack")
+        .unwrap();
+    assert_eq!(fdt.as_read_only().data().len(), trailing_len);
+
+    fdt.compact();
+    assert!(fdt.as_read_only().data().len() < trailing_len);
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(
+        ro.find_node("/test-props")
+            .unwrap()
+            .property("added-in-slack")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "hello-slack"
+    );
+}
+
+#[test]
+fn mutations_consume_inter_block_gap() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let opened_len = dtb.len() + 256;
+    let mut opened = make_dtb_with_gap(dtb, 256, opened_len);
+
+    let mut fdt = FdtMut::new(opened.as_mut_slice()).unwrap();
+    fdt.root_mut().add_child("in-gap").unwrap();
+    fdt.find_node_mut("/in-gap")
+        .unwrap()
+        .add_property("new-gap-prop", 0xdead_beef_u32)
+        .unwrap();
+    fdt.compact();
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert!(ro.data().len() < opened_len);
+    assert_eq!(
+        ro.find_node("/in-gap")
+            .unwrap()
+            .property("new-gap-prop")
+            .unwrap()
+            .value_as::<u32>()
+            .unwrap(),
+        0xdead_beef
+    );
+}
+
+#[test]
+fn mutations_grow_past_small_inter_block_gap() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut small_gap = make_dtb_with_gap(dtb, 16, dtb.len() + 256);
+
+    let mut fdt = FdtMut::new(small_gap.as_mut_slice()).unwrap();
+    let big_val = [0x5au8; 64];
+    fdt.find_node_mut("/test-props")
+        .unwrap()
+        .add_property("exceeds-gap", big_val.as_slice())
+        .unwrap();
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(
+        ro.find_node("/test-props")
+            .unwrap()
+            .property("exceeds-gap")
+            .unwrap()
+            .value(),
+        &big_val
+    );
+    assert_eq!(
+        ro.find_node("/test-props")
+            .unwrap()
+            .property("str-prop")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "hello world"
+    );
+}
+
+fn make_dtb_with_gap(dtb: &[u8], gap: usize, buf_len: usize) -> Vec<u8> {
+    let old_off_strings = read_header_field(dtb, HeaderField::OffDtStrings) as usize;
+    let size_strings = read_header_field(dtb, HeaderField::SizeDtStrings) as usize;
+    let new_off_strings = old_off_strings + gap;
+    let totalsize = dtb.len() + gap;
+
+    let mut out = vec![0u8; buf_len];
+    out[..old_off_strings].copy_from_slice(&dtb[..old_off_strings]);
+    out[new_off_strings..new_off_strings + size_strings]
+        .copy_from_slice(&dtb[old_off_strings..old_off_strings + size_strings]);
+    write_header_field(
+        &mut out,
+        HeaderField::Totalsize,
+        u32::try_from(totalsize).unwrap(),
+    );
+    write_header_field(
+        &mut out,
+        HeaderField::OffDtStrings,
+        u32::try_from(new_off_strings).unwrap(),
+    );
+    out
+}
+
+#[repr(C)]
+struct RawHeaderLayout {
+    magic: u32,
+    totalsize: u32,
+    off_dt_struct: u32,
+    off_dt_strings: u32,
+    off_mem_rsvmap: u32,
+    version: u32,
+    last_comp_version: u32,
+    boot_cpuid_phys: u32,
+    size_dt_strings: u32,
+    size_dt_struct: u32,
+}
+
 #[derive(Clone, Copy)]
 enum HeaderField {
-    Totalsize = 1,
+    Totalsize,
+    OffDtStrings,
+    SizeDtStrings,
+}
+
+impl HeaderField {
+    const fn offset(self) -> usize {
+        match self {
+            Self::Totalsize => core::mem::offset_of!(RawHeaderLayout, totalsize),
+            Self::OffDtStrings => core::mem::offset_of!(RawHeaderLayout, off_dt_strings),
+            Self::SizeDtStrings => core::mem::offset_of!(RawHeaderLayout, size_dt_strings),
+        }
+    }
+}
+
+fn read_header_field(dtb: &[u8], field: HeaderField) -> u32 {
+    let off = field.offset();
+    u32::from_be_bytes(
+        dtb[off..off + size_of::<u32>()]
+            .try_into()
+            .expect("header field slice should be 4 bytes"),
+    )
 }
 
 fn write_header_field(dtb: &mut [u8], field: HeaderField, value: u32) {
-    let off = (field as usize) * size_of::<u32>();
+    let off = field.offset();
     dtb[off..off + size_of::<u32>()].copy_from_slice(&value.to_be_bytes());
 }

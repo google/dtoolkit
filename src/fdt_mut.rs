@@ -327,15 +327,16 @@ impl<B: FdtBuffer> FdtMut<B> {
         u32::try_from(str_block_size).expect("str_block_size fits in u32")
     }
 
-    /// Shifts data starting from `offset` by `amount` bytes to make space.
-    ///
-    /// This method assumes that `offset` is within the device tree structure
-    /// block. It grows the structure block by `amount` and shifts the
-    /// offset of the strings block, which comes after the structure block.
+    /// Shifts `dt_struct` starting at `offset` right by `amount` bytes.
     fn shift_dt_struct(&mut self, offset: usize, amount: u64) -> Result<(), BufferError> {
         self.shift_dt_struct_and_reserve_strings(offset, amount, 0)
     }
 
+    /// Grows `dt_struct` by `amount` bytes at `offset` and reserves
+    /// `extra_strings` bytes at the end of `dt_strings`.
+    ///
+    /// Reuses an existing inter-block gap or trailing slack before growing the
+    /// backing buffer; leaves the FDT unchanged on error.
     fn shift_dt_struct_and_reserve_strings(
         &mut self,
         offset: usize,
@@ -353,24 +354,50 @@ impl<B: FdtBuffer> FdtMut<B> {
         );
 
         let header = self.as_read_only().header();
+        let old_off_dt_struct = header.off_dt_struct.get();
         let old_size_dt_struct = header.size_dt_struct.get();
         let old_off_dt_strings = header.off_dt_strings.get();
-        let strings_end = u64::from(old_off_dt_strings)
-            .saturating_add(u64::from(header.size_dt_strings()))
-            .saturating_add(extra_strings);
+        let size_dt_strings = header.size_dt_strings.get();
 
-        let old_size = self.data.data().len();
-        let new_size_u64 = (old_size as u64).max(strings_end).saturating_add(amount);
-        self.ensure_totalsize(new_size_u64)?;
+        let struct_end = old_off_dt_struct as usize + old_size_dt_struct as usize;
+        let strings_start = old_off_dt_strings as usize;
+        let strings_end = strings_start + size_dt_strings as usize;
+        let new_struct_end = (struct_end as u64).saturating_add(amount);
+        let old_size = self.data.data().len() as u64;
+
+        // keep dt_strings in place when an inter-block gap fits struct growth
+        // and trailing space fits extra_strings; otherwise pack dt_strings
+        // right after the grown structure block
+        let keep_strings = strings_start > struct_end
+            && new_struct_end <= strings_start as u64
+            && (strings_end as u64).saturating_add(extra_strings) <= old_size;
+        let new_strings_u64 = if keep_strings {
+            strings_start as u64
+        } else {
+            new_struct_end
+        };
+        let required_size = new_strings_u64
+            .saturating_add(u64::from(size_dt_strings))
+            .saturating_add(extra_strings);
+        self.ensure_totalsize(required_size)?;
 
         let amount_u32 = u32::try_from(amount).expect("amount should fit in u32");
-        self.data
-            .data_mut()
-            .copy_within(offset..old_size, offset + amount_u32 as usize);
+        let new_off_dt_strings =
+            u32::try_from(new_strings_u64).expect("new dt_strings offset should fit in u32");
+        let new_strings = new_off_dt_strings as usize;
+        let data = self.data.data_mut();
+        if new_strings > strings_start {
+            // move strings right first so struct growth cannot overwrite it
+            data.copy_within(strings_start..strings_end, new_strings);
+        }
+        data.copy_within(offset..struct_end, offset + amount_u32 as usize);
+        if new_strings < strings_start {
+            data.copy_within(strings_start..strings_end, new_strings);
+        }
 
         let header = self.header_mut();
         header.size_dt_struct.set(old_size_dt_struct + amount_u32);
-        header.off_dt_strings.set(old_off_dt_strings + amount_u32);
+        header.off_dt_strings.set(new_off_dt_strings);
 
         Ok(())
     }
