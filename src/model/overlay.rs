@@ -94,7 +94,7 @@ impl<'a> OverlayApplier<'a> {
     /// Returns an error when applying the overlay fails because of a malformed
     /// overlay data.
     pub fn apply_overlay_tree(&mut self, mut overlay: DeviceTree) -> Result<(), OverlayError> {
-        relocate_local_phandles(&mut overlay, self.max_phandle)?;
+        relocate_local_phandles(&mut overlay, &mut self.max_phandle)?;
         resolve_external_fixups(
             self.base,
             &mut overlay,
@@ -294,51 +294,67 @@ fn update_phandles_recursive(
     }
 }
 
-/// Adds `phandle_offset` to all phandle properties in `overlay` (excluding
-/// metadata subtrees) and updates `/__local_fixups__` references.
+/// Adds `*max_phandle` to all phandle properties in `overlay` (excluding
+/// metadata subtrees) and advances `*max_phandle` past every relocated phandle
+/// so subsequently synthesized phandles cannot collide.
 fn relocate_local_phandles(
     overlay: &mut DeviceTree,
-    phandle_offset: u32,
+    max_phandle: &mut u32,
 ) -> Result<(), OverlayError> {
-    if phandle_offset == 0 {
-        overlay.root.remove_child(NODE_LOCAL_FIXUPS);
-        return Ok(());
-    }
+    let phandle_offset = *max_phandle;
 
-    offset_own_phandles(&mut overlay.root, phandle_offset)?;
+    offset_own_phandles(&mut overlay.root, phandle_offset, max_phandle)?;
     for child in overlay.root.children_mut() {
         if !matches!(child.name(), NODE_SYMBOLS | NODE_FIXUPS | NODE_LOCAL_FIXUPS) {
-            offset_node_phandles(child, phandle_offset)?;
+            offset_node_phandles(child, phandle_offset, max_phandle)?;
         }
     }
 
-    if let Some(fixup_node) = overlay.root.remove_child(NODE_LOCAL_FIXUPS) {
+    if let Some(fixup_node) = overlay.root.remove_child(NODE_LOCAL_FIXUPS)
+        && phandle_offset != 0
+    {
         update_local_references(&mut overlay.root, &fixup_node, phandle_offset)?;
     }
 
     Ok(())
 }
 
-fn offset_own_phandles(node: &mut DeviceTreeNode, offset: u32) -> Result<(), OverlayError> {
+fn offset_own_phandles(
+    node: &mut DeviceTreeNode,
+    offset: u32,
+    max_phandle: &mut u32,
+) -> Result<(), OverlayError> {
     for prop_name in PHANDLE_PROPS {
         if let Some(prop) = node.property_mut(prop_name)
             && let Ok(val) = prop.value_as::<u32>()
         {
-            let new_val = val
-                .checked_add(offset)
-                .filter(|x| *x != 0 && *x != u32::MAX)
-                .ok_or(OverlayError::PhandleOverflow)?;
-            prop.set_value(new_val.to_be_bytes().to_vec());
+            if offset == 0 {
+                if val != 0 && val != u32::MAX {
+                    *max_phandle = (*max_phandle).max(val);
+                }
+            } else {
+                let new_val = val
+                    .checked_add(offset)
+                    .filter(|x| *x != 0 && *x != u32::MAX)
+                    .ok_or(OverlayError::PhandleOverflow)?;
+                prop.set_value(new_val.to_be_bytes().to_vec());
+                *max_phandle = (*max_phandle).max(new_val);
+            }
         }
     }
     Ok(())
 }
 
-/// Adds `offset` to all phandle properties in `node` and its descendants.
-fn offset_node_phandles(node: &mut DeviceTreeNode, offset: u32) -> Result<(), OverlayError> {
-    offset_own_phandles(node, offset)?;
+/// Adds `offset` to all phandle properties in `node` and its descendants,
+/// tracking the maximum relocated value in `max_phandle`.
+fn offset_node_phandles(
+    node: &mut DeviceTreeNode,
+    offset: u32,
+    max_phandle: &mut u32,
+) -> Result<(), OverlayError> {
+    offset_own_phandles(node, offset, max_phandle)?;
     for child in node.children_mut() {
-        offset_node_phandles(child, offset)?;
+        offset_node_phandles(child, offset, max_phandle)?;
     }
     Ok(())
 }
@@ -603,7 +619,9 @@ mod tests {
             )
             .build();
 
-        offset_node_phandles(&mut node, 100).unwrap();
+        let mut max_ph = 0;
+        offset_node_phandles(&mut node, 100, &mut max_ph).unwrap();
+        assert_eq!(max_ph, 143);
 
         let expected = DeviceTreeNode::builder("root")
             .unwrap()
@@ -629,10 +647,11 @@ mod tests {
             .property(DeviceTreeProperty::new("phandle", 42u32.to_be_bytes().to_vec()).unwrap())
             .build();
 
-        offset_node_phandles(&mut node, 100).unwrap();
+        let mut max_ph = 0;
+        offset_node_phandles(&mut node, 100, &mut max_ph).unwrap();
 
         // Test overflow
-        let result = offset_node_phandles(&mut node, u32::MAX - 100);
+        let result = offset_node_phandles(&mut node, u32::MAX - 100, &mut max_ph);
         assert!(matches!(result, Err(OverlayError::PhandleOverflow)));
     }
 
@@ -648,7 +667,8 @@ mod tests {
                 .build(),
         );
 
-        relocate_local_phandles(&mut overlay, 10).unwrap();
+        let mut max_ph = 10;
+        relocate_local_phandles(&mut overlay, &mut max_ph).unwrap();
         assert_eq!(
             overlay
                 .root
@@ -677,7 +697,9 @@ mod tests {
                 .build(),
         );
 
-        relocate_local_phandles(&mut overlay, 10).unwrap();
+        let mut max_ph = 10;
+        relocate_local_phandles(&mut overlay, &mut max_ph).unwrap();
+        assert_eq!(max_ph, 11);
         assert_eq!(
             overlay
                 .root
@@ -696,5 +718,70 @@ mod tests {
                 .unwrap(),
             11
         );
+    }
+
+    #[test]
+    fn synthesized_phandle_does_not_collide_with_relocated_overlay_phandle() {
+        let mut base = DeviceTree::new();
+        base.root.add_child(
+            DeviceTreeNode::builder("a")
+                .unwrap()
+                .property(DeviceTreeProperty::new("phandle", 5u32).unwrap())
+                .build(),
+        );
+        base.root.add_child(DeviceTreeNode::new("bar").unwrap());
+        base.root.add_child(
+            DeviceTreeNode::builder(NODE_SYMBOLS)
+                .unwrap()
+                .property(DeviceTreeProperty::new("foo", "/bar").unwrap())
+                .build(),
+        );
+
+        let mut overlay = DeviceTree::new();
+        overlay.root.add_child(
+            DeviceTreeNode::builder("fragment@0")
+                .unwrap()
+                .property(DeviceTreeProperty::new("target-path", "/").unwrap())
+                .child(
+                    DeviceTreeNode::builder("__overlay__")
+                        .unwrap()
+                        .child(
+                            DeviceTreeNode::builder("node")
+                                .unwrap()
+                                .property(DeviceTreeProperty::new("phandle", 1u32).unwrap())
+                                .property(DeviceTreeProperty::new("ref", 0u32).unwrap())
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build(),
+        );
+        overlay.root.add_child(
+            DeviceTreeNode::builder(NODE_FIXUPS)
+                .unwrap()
+                .property(
+                    DeviceTreeProperty::new("foo", "/fragment@0/__overlay__/node:ref:0").unwrap(),
+                )
+                .build(),
+        );
+
+        OverlayApplier::new(&mut base)
+            .apply_overlay_tree(overlay)
+            .unwrap();
+
+        let bar_ph = base
+            .find_node("/bar")
+            .unwrap()
+            .property("phandle")
+            .unwrap()
+            .value_as::<u32>()
+            .unwrap();
+        let node = base.find_node("/node").unwrap();
+        let node_ph = node.property("phandle").unwrap().value_as::<u32>().unwrap();
+        let node_ref = node.property("ref").unwrap().value_as::<u32>().unwrap();
+
+        assert_eq!(node_ph, 6);
+        assert_ne!(bar_ph, node_ph);
+        assert_eq!(node_ref, bar_ph);
     }
 }
