@@ -75,10 +75,9 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     }
 
     fn property_struct_space(val_len: usize) -> u64 {
-        let padded_val_len_u64 = (val_len as u64)
-            .checked_next_multiple_of(FDT_TAGSIZE as u64)
-            .unwrap_or(u64::MAX);
-        padded_val_len_u64.saturating_add(size_of::<FdtPropertyHeader>() as u64)
+        Fdt::align_tag_u64(val_len as u64)
+            .unwrap_or(u64::MAX)
+            .saturating_add(size_of::<FdtPropertyHeader>() as u64)
     }
 
     fn write_property_header_at(

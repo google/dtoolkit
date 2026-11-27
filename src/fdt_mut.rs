@@ -26,10 +26,11 @@ use zerocopy::{FromBytes, IntoBytes, big_endian};
 use crate::error::{BufferError, FdtParseError};
 use crate::fdt::raw::{RawCursor, RawFdtEvent, RawProperty};
 use crate::fdt::{
-    FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_LAST_COMP_VERSION, FDT_MAGIC, FDT_NOP, FDT_TAGSIZE,
-    FDT_VERSION, Fdt, FdtHeader, FdtOptions, FdtPropertyHeader,
+    FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_NOP, FDT_TAGSIZE, Fdt, FdtHeader, FdtHeaderLayout,
+    FdtOptions, FdtPropertyHeader,
 };
 use crate::memreserve::{MemoryReservation, RawMemoryReservation};
+use crate::util::{const_u32, find_string_in_block};
 use crate::{ToPropertyValue, Tree};
 
 const EMPTY_FDT_MEMRSV_OFFSET: usize = size_of::<FdtHeader>();
@@ -117,26 +118,15 @@ impl StringWindowBitmap {
     }
 }
 
-const EMPTY_FDT_HEADER: FdtHeader = {
-    const fn to_u32(val: usize) -> big_endian::U32 {
-        assert!(val <= u32::MAX as usize);
-        #[expect(clippy::cast_possible_truncation, reason = "asserted above")]
-        big_endian::U32::new(val as u32)
-    }
-
-    FdtHeader {
-        magic: big_endian::U32::new(FDT_MAGIC),
-        totalsize: to_u32(EMPTY_FDT_SIZE),
-        off_dt_struct: to_u32(EMPTY_FDT_STRUCT_OFFSET),
-        off_dt_strings: to_u32(EMPTY_FDT_SIZE),
-        off_mem_rsvmap: to_u32(EMPTY_FDT_MEMRSV_OFFSET),
-        version: big_endian::U32::new(FDT_VERSION),
-        last_comp_version: big_endian::U32::new(FDT_LAST_COMP_VERSION),
-        boot_cpuid_phys: big_endian::U32::new(0),
-        size_dt_strings: big_endian::U32::new(0),
-        size_dt_struct: to_u32(EMPTY_FDT_STRUCT_SIZE),
-    }
-};
+const EMPTY_FDT_HEADER: FdtHeader = FdtHeader::new_v17(FdtHeaderLayout {
+    totalsize: const_u32(EMPTY_FDT_SIZE),
+    off_dt_struct: const_u32(EMPTY_FDT_STRUCT_OFFSET),
+    off_dt_strings: const_u32(EMPTY_FDT_SIZE),
+    off_mem_rsvmap: const_u32(EMPTY_FDT_MEMRSV_OFFSET),
+    boot_cpuid_phys: 0,
+    size_dt_strings: 0,
+    size_dt_struct: const_u32(EMPTY_FDT_STRUCT_SIZE),
+});
 
 const EMPTY_FDT_TOKENS: [big_endian::U32; 4] = [
     big_endian::U32::new(FDT_BEGIN_NODE),
@@ -355,21 +345,9 @@ impl<B: FdtBuffer> FdtMut<B> {
     }
 
     fn mem_rsvmap_terminator_offset(&self) -> usize {
-        const RSV_SIZE: usize = size_of::<RawMemoryReservation>();
-
-        let header = self.as_read_only().header();
-        let mut offset = header.off_mem_rsvmap() as usize;
-        let end = header.off_dt_struct() as usize;
-        let data = self.data.data();
-        while offset + RSV_SIZE <= end {
-            let (raw, _) = RawMemoryReservation::read_from_prefix(&data[offset..])
-                .expect("Fdt should be valid");
-            if raw == RawMemoryReservation::TERMINATOR {
-                return offset;
-            }
-            offset += RSV_SIZE;
-        }
-        panic!("Fdt should be valid");
+        self.as_read_only()
+            .memreserve_terminator_offset()
+            .expect("Fdt should be valid")
     }
 
     /// Returns a read-only view of this FDT.
@@ -475,23 +453,8 @@ impl<B: FdtBuffer> FdtMut<B> {
     }
 
     fn find_existing_string(&self, name: &str) -> Option<u32> {
-        let header = self.as_read_only().header();
-        let str_block_offset = header.off_dt_strings() as usize;
-        let str_block_size = header.size_dt_strings() as usize;
-        let str_block = &self.data.data()[str_block_offset..str_block_offset + str_block_size];
-
-        // Comparing raw bytes to avoid decoding UTF-8 (validation only covers
-        // strings referenced by properties, so the string block may contain
-        // strings that are not valid UTF-8).
-        let mut curr_offset = 0;
-        for s in str_block.split_inclusive(|&b| b == b'\0') {
-            if s.strip_suffix(b"\0") == Some(name.as_bytes()) {
-                return Some(u32::try_from(curr_offset).expect("string offset fits in u32"));
-            }
-            curr_offset += s.len();
-        }
-
-        None
+        let offset = find_string_in_block(self.as_read_only().strings_block(), name)?;
+        Some(u32::try_from(offset).expect("string offset fits in u32"))
     }
 
     fn append_raw_string(&mut self, name: &str) -> u32 {

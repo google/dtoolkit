@@ -15,8 +15,8 @@ use zerocopy::IntoBytes;
 
 use crate::Property;
 use crate::fdt::{
-    FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_LAST_COMP_VERSION, FDT_MAGIC, FDT_TAGSIZE,
-    FDT_VERSION, Fdt, FdtHeader, FdtPropertyHeader,
+    FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_TAGSIZE, Fdt, FdtHeader, FdtHeaderLayout,
+    FdtPropertyHeader,
 };
 use crate::memreserve::RawMemoryReservation;
 use crate::model::{DeviceTree, DeviceTreeNode, DeviceTreeProperty};
@@ -69,30 +69,15 @@ impl DeviceTree {
         let size_dt_strings = totalsize - off_dt_strings;
         let size_dt_struct = off_dt_strings - off_dt_struct;
 
-        FdtHeader {
-            magic: FDT_MAGIC.into(),
-            totalsize: u32::try_from(totalsize)
-                .expect("totalsize exceeds u32")
-                .into(),
-            off_dt_struct: u32::try_from(off_dt_struct)
-                .expect("off_dt_struct exceeds u32")
-                .into(),
-            off_dt_strings: u32::try_from(off_dt_strings)
-                .expect("off_dt_strings exceeds u32")
-                .into(),
-            off_mem_rsvmap: u32::try_from(off_mem_rsvmap)
-                .expect("off_mem_rsvmap exceeds u32")
-                .into(),
-            version: FDT_VERSION.into(),
-            last_comp_version: FDT_LAST_COMP_VERSION.into(),
-            boot_cpuid_phys: self.boot_cpuid_phys().into(),
-            size_dt_strings: u32::try_from(size_dt_strings)
-                .expect("size_dt_strings exceeds u32")
-                .into(),
-            size_dt_struct: u32::try_from(size_dt_struct)
-                .expect("size_dt_struct exceeds u32")
-                .into(),
-        }
+        FdtHeader::new_v17(FdtHeaderLayout {
+            totalsize: u32::try_from(totalsize).expect("totalsize exceeds u32"),
+            off_dt_struct: u32::try_from(off_dt_struct).expect("off_dt_struct exceeds u32"),
+            off_dt_strings: u32::try_from(off_dt_strings).expect("off_dt_strings exceeds u32"),
+            off_mem_rsvmap: u32::try_from(off_mem_rsvmap).expect("off_mem_rsvmap exceeds u32"),
+            boot_cpuid_phys: self.boot_cpuid_phys(),
+            size_dt_strings: u32::try_from(size_dt_strings).expect("size_dt_strings exceeds u32"),
+            size_dt_struct: u32::try_from(size_dt_struct).expect("size_dt_struct exceeds u32"),
+        })
     }
 
     fn calculate_node_size(string_map: &mut StringMap, node: &DeviceTreeNode) -> usize {

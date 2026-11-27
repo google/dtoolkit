@@ -84,7 +84,35 @@ pub(crate) struct FdtHeader {
     pub(crate) size_dt_struct: big_endian::U32,
 }
 
+/// Named layout fields for constructing a version 17 [`FdtHeader`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FdtHeaderLayout {
+    pub(crate) totalsize: u32,
+    pub(crate) off_dt_struct: u32,
+    pub(crate) off_dt_strings: u32,
+    pub(crate) off_mem_rsvmap: u32,
+    pub(crate) boot_cpuid_phys: u32,
+    pub(crate) size_dt_strings: u32,
+    pub(crate) size_dt_struct: u32,
+}
+
 impl FdtHeader {
+    #[must_use]
+    pub(crate) const fn new_v17(layout: FdtHeaderLayout) -> Self {
+        Self {
+            magic: big_endian::U32::new(FDT_MAGIC),
+            totalsize: big_endian::U32::new(layout.totalsize),
+            off_dt_struct: big_endian::U32::new(layout.off_dt_struct),
+            off_dt_strings: big_endian::U32::new(layout.off_dt_strings),
+            off_mem_rsvmap: big_endian::U32::new(layout.off_mem_rsvmap),
+            version: big_endian::U32::new(FDT_VERSION),
+            last_comp_version: big_endian::U32::new(FDT_LAST_COMP_VERSION),
+            boot_cpuid_phys: big_endian::U32::new(layout.boot_cpuid_phys),
+            size_dt_strings: big_endian::U32::new(layout.size_dt_strings),
+            size_dt_struct: big_endian::U32::new(layout.size_dt_struct),
+        }
+    }
+
     pub(crate) fn magic(&self) -> u32 {
         self.magic.get()
     }
@@ -1279,6 +1307,30 @@ impl<'a> Fdt<'a> {
         FdtToken::try_from(val).map_err(|t| FdtParseError::new(FdtErrorKind::BadToken(t), offset))
     }
 
+    /// Returns the raw `dt_strings` block byte slice.
+    pub(crate) fn strings_block(self) -> &'a [u8] {
+        let header = self.header();
+        let start = header.off_dt_strings() as usize;
+        let end = start + header.size_dt_strings() as usize;
+        &self.data[start..end]
+    }
+
+    /// Returns the blob-relative byte offset of the terminating `(0, 0)` memory
+    /// reservation entry, or `None` if no terminator precedes `dt_struct`.
+    pub(crate) fn memreserve_terminator_offset(self) -> Option<usize> {
+        let header = self.header();
+        let mut offset = header.off_mem_rsvmap() as usize;
+        let end = header.off_dt_struct() as usize;
+        while offset + size_of::<RawMemoryReservation>() <= end {
+            let (raw, _) = RawMemoryReservation::read_from_prefix(&self.data[offset..]).ok()?;
+            if raw == RawMemoryReservation::TERMINATOR {
+                return Some(offset);
+            }
+            offset += size_of::<RawMemoryReservation>();
+        }
+        None
+    }
+
     /// Returns raw NUL-terminated bytes (without the NUL) from `dt_strings`.
     pub(crate) fn string_bytes(
         self,
@@ -1339,6 +1391,10 @@ impl<'a> Fdt<'a> {
     pub(crate) const fn align_tag_offset(offset: usize) -> usize {
         debug_assert!(offset <= isize::MAX.cast_unsigned());
         offset.next_multiple_of(FDT_TAGSIZE)
+    }
+
+    pub(crate) const fn align_tag_u64(len: u64) -> Option<u64> {
+        len.checked_next_multiple_of(FDT_TAGSIZE as u64)
     }
 
     /// Returns the byte offset of `subslice` within `self.data`.

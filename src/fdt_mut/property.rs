@@ -14,7 +14,7 @@ use zerocopy::{FromBytes, big_endian};
 
 use crate::error::FdtMutError;
 use crate::fdt::raw::{CursorState, RawProperty};
-use crate::fdt::{FDT_TAGSIZE, Fdt, FdtProperty, FdtPropertyHeader};
+use crate::fdt::{Fdt, FdtProperty, FdtPropertyHeader};
 use crate::fdt_mut::FdtMut;
 use crate::fdt_mut::buffer::FdtBuffer;
 use crate::{Property, ToPropertyValue};
@@ -134,9 +134,7 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
         let old_len = self.raw.len() as usize;
         let value_offset = self.raw.value_offset();
         let old_padded = Fdt::align_tag_offset(old_len);
-        let new_padded_u64 = (new_len as u64)
-            .checked_next_multiple_of(FDT_TAGSIZE as u64)
-            .unwrap_or(u64::MAX);
+        let new_padded_u64 = Fdt::align_tag_u64(new_len as u64).unwrap_or(u64::MAX);
 
         if new_padded_u64 > old_padded as u64 {
             let needed_bytes = new_padded_u64 - old_padded as u64;
