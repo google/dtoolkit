@@ -339,6 +339,27 @@ impl<B: FdtBuffer> FdtMut<B> {
         self.shift_dt_struct_and_reserve_strings(offset, amount, 0)
     }
 
+    /// Ensures `needed_bytes` of free space immediately starting at
+    /// `after_offset` in `dt_struct`, consuming adjacent `FDT_NOP` tokens first
+    /// and shifting the remainder of `dt_struct` only if needed.
+    pub(crate) fn grow_slot_in_struct(
+        &mut self,
+        after_offset: usize,
+        needed_bytes: u64,
+    ) -> Result<(), BufferError> {
+        let mut after = RawCursor::new(u32::try_from(after_offset).expect("offset fits in u32"));
+        let available_nops = after
+            .skip_nops_up_to(
+                self.as_read_only(),
+                usize::try_from(needed_bytes).unwrap_or(usize::MAX),
+            )
+            .expect("Fdt should be valid");
+        if (available_nops as u64) < needed_bytes {
+            self.shift_dt_struct(after.offset(), needed_bytes - available_nops as u64)?;
+        }
+        Ok(())
+    }
+
     /// Grows `dt_struct` by `amount` bytes at `offset` and reserves
     /// `extra_strings` bytes at the end of `dt_strings`.
     ///

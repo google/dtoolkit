@@ -13,7 +13,7 @@ use core::mem::offset_of;
 use zerocopy::{FromBytes, big_endian};
 
 use crate::error::FdtMutError;
-use crate::fdt::raw::{CursorState, RawCursor, RawProperty};
+use crate::fdt::raw::{CursorState, RawProperty};
 use crate::fdt::{FDT_TAGSIZE, Fdt, FdtProperty, FdtPropertyHeader};
 use crate::fdt_mut::FdtMut;
 use crate::fdt_mut::buffer::FdtBuffer;
@@ -140,21 +140,9 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
 
         if new_padded_u64 > old_padded as u64 {
             let needed_bytes = new_padded_u64 - old_padded as u64;
-            let mut after = RawCursor::new(self.raw.next_offset_u32());
-            let available_nops = after
-                .skip_nops_up_to(
-                    self.data.as_read_only(),
-                    usize::try_from(needed_bytes).unwrap_or(usize::MAX),
-                )
-                .expect("Fdt should be valid");
-
-            if (available_nops as u64) < needed_bytes {
-                let shift_amount = needed_bytes - available_nops as u64;
-
-                self.data
-                    .shift_dt_struct(after.offset(), shift_amount)
-                    .map_err(FdtMutError::Resize)?;
-            }
+            self.data
+                .grow_slot_in_struct(self.raw.next_offset(), needed_bytes)
+                .map_err(FdtMutError::Resize)?;
         }
         let new_padded = Fdt::align_tag_offset(new_len);
         let new_len_u32 = u32::try_from(new_len).expect("length should fit in u32");
