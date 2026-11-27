@@ -196,6 +196,66 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         self.insert_property(cursor.offset_u32(), name, &value)
     }
 
+    /// Ensures property `name` exists with length `len` bytes and returns a
+    /// mutable slice over its value bytes.
+    ///
+    /// If the property already exists, it is resized in place via
+    /// [`FdtPropertyMut::resize`] (preserving existing prefix bytes and
+    /// zero-initializing newly grown bytes). Otherwise, a new zero-initialized
+    /// property of `len` bytes is added.
+    ///
+    /// Leaves the FDT unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] if `name` is not a valid
+    /// device tree property name.
+    ///
+    /// Returns [`FdtMutError::Resize`] if resizing the buffer fails or if
+    /// `len` or the resulting FDT size exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtMut};
+    /// use dtoolkit::{Node, Property};
+    ///
+    /// let mut buf = [0u8; EMPTY_FDT_SIZE + 128];
+    /// let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// let slot = root.set_property_placeholder("rng-seed", 8).unwrap();
+    /// slot.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    /// assert_eq!(
+    ///     root.property("rng-seed").unwrap().value(),
+    ///     &[1, 2, 3, 4, 5, 6, 7, 8]
+    /// );
+    /// ```
+    pub fn set_property_placeholder(
+        &mut self,
+        name: &str,
+        len: usize,
+    ) -> Result<&mut [u8], FdtMutError> {
+        match self.validate_and_find_property(name)? {
+            PropSearch::Found(raw) => {
+                let value_offset = FdtPropertyMut::new(self.data, raw).resize_zeroed(len)?;
+                Ok(&mut self.data.data_mut()[value_offset..value_offset + len])
+            }
+            PropSearch::End(cursor) => {
+                let (raw, padded_val_len) =
+                    self.insert_property_raw(cursor.offset_u32(), name, len)?;
+                let value_offset = raw.value_offset();
+                let data = self.data.data_mut();
+                data[value_offset..value_offset + padded_val_len].fill(0);
+                Ok(&mut data[value_offset..value_offset + len])
+            }
+        }
+    }
+
     /// Removes a property from this node by its name.
     ///
     /// This is a convenience method that finds a property by name and calls

@@ -1857,6 +1857,74 @@ fn property_resize_out_of_space_leaves_blob_unchanged() {
     assert_eq!(fdt.as_read_only().data(), dtb);
 }
 
+#[test]
+fn set_property_placeholder_creates_zeroed_property() {
+    let mut buf = [0u8; EMPTY_FDT_SIZE + 256];
+    let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+    let mut root = fdt.root_mut();
+
+    let slot = root.set_property_placeholder("bootargs", 14).unwrap();
+    assert_eq!(slot, &[0u8; 14]);
+    slot.copy_from_slice(b"console=ttyS0\0");
+
+    assert_eq!(
+        root.property("bootargs")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "console=ttyS0"
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn set_property_placeholder_resizes_existing_property() {
+    let mut buf = [0u8; EMPTY_FDT_SIZE + 256];
+    let mut fdt = FdtMut::create(buf.as_mut_slice()).unwrap();
+    let mut root = fdt.root_mut();
+    root.add_property("bootargs", "console=ttyS0").unwrap();
+
+    let ext = b" quiet\0";
+    let grown = root
+        .set_property_placeholder("bootargs", 13 + ext.len())
+        .unwrap();
+    assert_eq!(&grown[..14], b"console=ttyS0\0");
+    assert_eq!(&grown[14..], &[0u8; 6]);
+    grown[13..].copy_from_slice(ext);
+    assert_eq!(
+        root.property("bootargs")
+            .unwrap()
+            .value_as::<&str>()
+            .unwrap(),
+        "console=ttyS0 quiet"
+    );
+
+    let shrunk = root.set_property_placeholder("bootargs", 7).unwrap();
+    assert_eq!(shrunk, b"console");
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn set_property_placeholder_errors_leave_blob_unchanged() {
+    let mut tight = [0u8; EMPTY_FDT_SIZE];
+    let mut fdt = FdtMut::create(tight.as_mut_slice()).unwrap();
+    let snapshot = fdt.as_read_only().data().to_vec();
+
+    assert_eq!(
+        fdt.root_mut()
+            .set_property_placeholder("bad/name", 4)
+            .unwrap_err(),
+        FdtMutError::InvalidPropertyName
+    );
+    assert!(matches!(
+        fdt.root_mut()
+            .set_property_placeholder("too-big", 64)
+            .unwrap_err(),
+        FdtMutError::Resize(BufferError::OutOfSpace { .. })
+    ));
+    assert_eq!(fdt.as_read_only().data(), snapshot.as_slice());
+}
+
 #[repr(C)]
 struct RawHeaderLayout {
     magic: u32,
