@@ -254,8 +254,21 @@ fn merge_node(
     phandles: &mut BTreeMap<u32, String>,
     max_phandle: &mut u32,
 ) {
+    let old_phandle = get_phandle(target.as_read_only());
     for (_, prop) in overlay.properties {
         target.add_property(prop);
+    }
+    let new_phandle = get_phandle(target.as_read_only());
+    if new_phandle != old_phandle {
+        if let Some(old) = old_phandle
+            && phandles.get(&old).is_some_and(|p| p == current_path)
+        {
+            phandles.remove(&old);
+        }
+        if let Some(p) = new_phandle {
+            *max_phandle = (*max_phandle).max(p);
+            phandles.insert(p, current_path.to_owned());
+        }
     }
     for (child_name, child) in overlay.children {
         let child_path = if current_path == "/" {
@@ -828,5 +841,31 @@ mod tests {
                 .unwrap(),
             "/fragment@0/__overlay__extra"
         );
+    }
+
+    #[test]
+    fn merge_node_updates_phandle_cache_on_existing_node() {
+        let mut target = DeviceTreeNode::builder("soc")
+            .unwrap()
+            .property(DeviceTreeProperty::new("phandle", 5u32.to_be_bytes().to_vec()).unwrap())
+            .build();
+        let overlay = DeviceTreeNode::builder("__overlay__")
+            .unwrap()
+            .property(DeviceTreeProperty::new("phandle", 12u32.to_be_bytes().to_vec()).unwrap())
+            .build();
+
+        let mut phandles = BTreeMap::from([(5u32, "/soc".to_string())]);
+        let mut max_phandle = 5;
+        merge_node(
+            &mut target,
+            overlay,
+            "/soc",
+            &mut phandles,
+            &mut max_phandle,
+        );
+
+        assert_eq!(max_phandle, 12);
+        assert!(!phandles.contains_key(&5));
+        assert_eq!(phandles.get(&12).map(String::as_str), Some("/soc"));
     }
 }
