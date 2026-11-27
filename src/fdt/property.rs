@@ -11,9 +11,8 @@
 use core::fmt::{self, Display, Formatter, Write};
 use core::mem::size_of;
 
-use zerocopy::FromBytes;
-
-use super::{FDT_TAGSIZE, Fdt, FdtPropertyHeader, FdtToken};
+use super::Fdt;
+use super::raw::CursorState;
 use crate::Property;
 use crate::util::write_indent;
 
@@ -22,16 +21,6 @@ use crate::util::write_indent;
 pub struct FdtProperty<'a> {
     pub(crate) name: &'a str,
     pub(crate) value: &'a [u8],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ParsedProperty<'a> {
-    pub name: &'a str,
-    pub value: &'a [u8],
-    pub nameoff: usize,
-    pub prop_offset: usize,
-    pub value_offset: usize,
-    pub len: usize,
 }
 
 impl<'a> Property<'a> for FdtProperty<'a> {
@@ -126,98 +115,29 @@ impl Display for EscapedStr<'_> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum InnerPropIter {
-    Start { offset: usize },
-    Running { offset: usize },
-}
-
-impl InnerPropIter {
-    #[must_use]
-    pub(crate) fn new(offset: usize) -> Self {
-        Self::Start { offset }
-    }
-
-    #[must_use]
-    pub(crate) fn next<'a>(&mut self, fdt: Fdt<'a>) -> Option<ParsedProperty<'a>> {
-        match self {
-            Self::Start { offset } => {
-                let mut off = *offset;
-                off += FDT_TAGSIZE; // Skip FDT_BEGIN_NODE
-                off = fdt.find_string_end(off).expect("Fdt should be valid");
-                off = Fdt::align_tag_offset(off);
-
-                let result = Self::find_property(fdt, &mut off);
-                *self = Self::Running { offset: off };
-                result
-            }
-            Self::Running { offset } => Self::next_property_parsed(fdt, offset),
-        }
-    }
-
-    #[must_use]
-    fn next_property_parsed<'a>(fdt: Fdt<'a>, offset: &mut usize) -> Option<ParsedProperty<'a>> {
-        // advance past the property unless it was removed or iteration ended
-        if fdt.read_token(*offset).expect("Fdt should be valid") == FdtToken::Prop {
-            *offset = fdt
-                .next_property_offset(*offset)
-                .expect("Fdt should be valid");
-        }
-        Self::find_property(fdt, offset)
-    }
-
-    #[must_use]
-    fn find_property<'a>(fdt: Fdt<'a>, offset: &mut usize) -> Option<ParsedProperty<'a>> {
-        loop {
-            let token = fdt.read_token(*offset).expect("Fdt should be valid");
-            match token {
-                FdtToken::Prop => return Some(Self::parse_property(fdt, *offset)),
-                FdtToken::Nop => *offset += FDT_TAGSIZE,
-                _ => return None,
-            }
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn parse_property(fdt: Fdt, offset: usize) -> ParsedProperty {
-        let (header, _) =
-            FdtPropertyHeader::ref_from_prefix(&fdt.data[offset..]).expect("Fdt should be valid");
-        let len = header.len() as usize;
-        let nameoff = header.nameoff() as usize;
-        let value_offset = offset + size_of::<FdtPropertyHeader>();
-        let name = fdt.string(nameoff).expect("Fdt should be valid");
-        let value = fdt
-            .data
-            .get(value_offset..value_offset + len)
-            .expect("Fdt should be valid");
-
-        ParsedProperty {
-            name,
-            value,
-            nameoff,
-            prop_offset: offset,
-            value_offset,
-            len,
-        }
-    }
-}
-
 /// An iterator over the properties of a device tree node.
 #[derive(Debug, Clone)]
 pub struct FdtPropIter<'a> {
-    pub(crate) fdt: Fdt<'a>,
-    pub(crate) inner: InnerPropIter,
+    fdt: Fdt<'a>,
+    state: CursorState,
+}
+
+impl<'a> FdtPropIter<'a> {
+    pub(crate) fn new(fdt: Fdt<'a>, node_offset: usize) -> Self {
+        Self {
+            fdt,
+            state: CursorState::start(node_offset),
+        }
+    }
 }
 
 impl<'a> Iterator for FdtPropIter<'a> {
     type Item = FdtProperty<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let parsed = self.inner.next(self.fdt)?;
-        Some(FdtProperty {
-            name: parsed.name,
-            value: parsed.value,
-        })
+        self.state
+            .next_property(self.fdt)
+            .map(|p| p.to_property(self.fdt))
     }
 }
 
