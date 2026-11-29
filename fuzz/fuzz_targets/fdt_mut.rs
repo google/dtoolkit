@@ -19,10 +19,13 @@ use dtoolkit::{
 };
 use libfuzzer_sys::fuzz_target;
 
-static BASE_DTB: &[u8] = include_bytes!("../../tests/dtb/test_props.dtb");
+static BASE_DTB: &[u8] = include_bytes!("../corpus/parse/all.dtb");
 const SPARE_BYTES: usize = 4096;
-const COMMON_NAMES: [&str; 5] = ["a", "b", "reg", "compatible", "status"];
+const PROPERTY_NAMES: [&str; 5] = ["a", "b", "reg", "compatible", "status"];
+const NODE_NAMES: [&str; 5] = ["a", "b", "cpus", "memory@0", "soc"];
 
+/// Either one of a small set of common names (so that operations frequently collide with
+/// existing items) or an arbitrary string.
 #[derive(Arbitrary, Debug)]
 enum Name {
     Common(u8),
@@ -30,36 +33,192 @@ enum Name {
 }
 
 impl Name {
-    fn as_str(&self) -> &str {
+    fn as_str<'a>(&'a self, common: &'a [&'static str]) -> &'a str {
         match self {
-            Name::Common(i) => COMMON_NAMES[*i as usize % COMMON_NAMES.len()],
+            Name::Common(i) => common[usize::from(*i) % common.len()],
             Name::Raw(s) => s,
         }
     }
 }
 
+/// An operation to apply. Existing nodes, properties and children are always picked by index
+/// into the corresponding list, so that operations on existing items are common.
 #[derive(Arbitrary, Debug)]
 enum Op {
-    AddProperty { node: u8, name: Name, value: Vec<u8> },
-    SetValue { node: u8, name: Name, value: Vec<u8> },
-    RemoveProperty { node: u8, name: Name },
-    RemoveChild { node: u8, name: Name },
-    RemoveNode { node: u8 },
+    AddProperty {
+        node: u8,
+        name: Name,
+        value: Vec<u8>,
+    },
+    SetValue {
+        node: u8,
+        property: u8,
+        value: Vec<u8>,
+    },
+    RemoveProperty {
+        node: u8,
+        property: u8,
+    },
+    AddNode {
+        node: u8,
+        name: Name,
+    },
+    RemoveChild {
+        node: u8,
+        child: u8,
+    },
+    RemoveNode {
+        node: u8,
+    },
     Compact,
 }
 
-fn collect_paths(node: &FdtNode, path: &str, out: &mut Vec<String>) {
-    out.push(if path.is_empty() { "/".to_owned() } else { path.to_owned() });
-    for child in node.children() {
-        collect_paths(&child, &format!("{path}/{}", child.name()), out);
+impl Op {
+    /// Applies the operation to `fdt` and checks that it had the expected effect.
+    ///
+    /// `paths` is the list of the paths of all nodes in `fdt`, and is updated whenever a node is
+    /// added or removed.
+    fn apply(&self, fdt: &mut FdtMut<&mut [u8]>, paths: &mut Vec<String>) {
+        match self {
+            Op::AddProperty { node, name, value } => {
+                let path = pick_path(paths, *node);
+                let name = name.as_str(&PROPERTY_NAMES);
+                let Some(mut n) = fdt.find_node_mut(path) else {
+                    return;
+                };
+                let existed = n.property(name).is_some();
+                let result = n.add_property(name, value.as_slice()).is_ok();
+                if existed {
+                    assert!(!result, "adding a duplicate property must fail");
+                }
+                if result {
+                    let p = n.property(name).expect("added property must exist");
+                    assert_eq!(p.value(), value.as_slice());
+                }
+            }
+            Op::SetValue {
+                node,
+                property,
+                value,
+            } => {
+                let path = pick_path(paths, *node);
+                let Some(mut n) = fdt.find_node_mut(path) else {
+                    return;
+                };
+                let Some(name) = nth_property_name(&n.as_read_only(), *property) else {
+                    return;
+                };
+                let mut p = n.property_mut(&name).expect("property must exist");
+                if p.set_value(value.as_slice()).is_ok() {
+                    let p = n.property(&name).expect("property must still exist");
+                    assert_eq!(p.value(), value.as_slice());
+                }
+            }
+            Op::RemoveProperty { node, property } => {
+                let path = pick_path(paths, *node);
+                let Some(mut n) = fdt.find_node_mut(path) else {
+                    return;
+                };
+                let Some(name) = nth_property_name(&n.as_read_only(), *property) else {
+                    return;
+                };
+                assert!(
+                    n.remove_property(&name),
+                    "existing property must be removed"
+                );
+                assert!(n.property(&name).is_none());
+            }
+            Op::AddNode { node, name } => {
+                let path = pick_path(paths, *node).to_owned();
+                let name = name.as_str(&NODE_NAMES);
+                let Some(mut n) = fdt.find_node_mut(&path) else {
+                    return;
+                };
+                let existed = n.child(name).is_some();
+                let result = n.add_child(name).is_ok();
+                if existed {
+                    assert!(!result, "adding a duplicate node must fail");
+                }
+                if result {
+                    assert!(n.child(name).is_some(), "added node must exist");
+                    paths.push(join_path(&path, name));
+                }
+            }
+            Op::RemoveChild { node, child } => {
+                let path = pick_path(paths, *node).to_owned();
+                let Some(mut n) = fdt.find_node_mut(&path) else {
+                    return;
+                };
+                let Some(name) = nth_child_name(&n.as_read_only(), *child) else {
+                    return;
+                };
+                assert!(n.remove_child(&name), "existing child must be removed");
+                assert!(n.child(&name).is_none());
+                forget_subtree(paths, &join_path(&path, &name));
+            }
+            Op::RemoveNode { node } => {
+                let path = pick_path(paths, *node).to_owned();
+                if path == "/" {
+                    return; // the root cannot be removed
+                }
+                let Some(n) = fdt.find_node_mut(&path) else {
+                    return;
+                };
+                if n.remove().is_ok() {
+                    forget_subtree(paths, &path);
+                }
+            }
+            Op::Compact => fdt.compact(),
+        }
     }
 }
 
-fn pick_path(fdt: &FdtMut<&mut [u8]>, index: u8) -> String {
-    let mut paths = Vec::new();
-    let ro = fdt.as_read_only();
-    collect_paths(&ro.root(), "", &mut paths);
-    paths[index as usize % paths.len()].clone()
+/// Collects the paths of `node` and all of its descendants into `out`.
+fn collect_paths(node: &FdtNode, path: &str, out: &mut Vec<String>) {
+    out.push(if path.is_empty() {
+        "/".to_owned()
+    } else {
+        path.to_owned()
+    });
+    for child in node.children() {
+        collect_paths(&child, &join_path(path, child.name()), out);
+    }
+}
+
+/// Returns the path of the child called `name` of the node at `parent`.
+fn join_path(parent: &str, name: &str) -> String {
+    if parent == "/" {
+        format!("/{name}")
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+/// Forgets `path` and the paths of all of its descendants.
+fn forget_subtree(paths: &mut Vec<String>, path: &str) {
+    let prefix = format!("{path}/");
+    paths.retain(|p| p != path && !p.starts_with(&prefix));
+}
+
+/// Picks one of the known node paths by index.
+fn pick_path(paths: &[String], index: u8) -> &str {
+    &paths[usize::from(index) % paths.len()]
+}
+
+/// Returns the name of the property of `node` with the given index (modulo the number of
+/// properties), or `None` if it has no properties.
+fn nth_property_name(node: &FdtNode, index: u8) -> Option<String> {
+    let count = node.properties().count();
+    let index = usize::from(index).checked_rem(count)?;
+    node.properties().nth(index).map(|p| p.name().to_owned())
+}
+
+/// Returns the name of the child of `node` with the given index (modulo the number of
+/// children), or `None` if it has no children.
+fn nth_child_name(node: &FdtNode, index: u8) -> Option<String> {
+    let count = node.children().count();
+    let index = usize::from(index).checked_rem(count)?;
+    node.children().nth(index).map(|c| c.name().to_owned())
 }
 
 fn assert_valid(fdt: &FdtMut<&mut [u8]>) {
@@ -71,54 +230,12 @@ fuzz_target!(|ops: Vec<Op>| {
     buf.resize(BASE_DTB.len() + SPARE_BYTES, 0);
     let mut fdt = FdtMut::new(buf.as_mut_slice()).expect("base DTB is valid");
 
+    // Only computed once; updated by the operations that add or remove nodes.
+    let mut paths = Vec::new();
+    collect_paths(&fdt.as_read_only().root(), "", &mut paths);
+
     for op in ops {
-        match op {
-            Op::AddProperty { node, name, value } => {
-                let path = pick_path(&fdt, node);
-                let Some(mut n) = fdt.find_node_mut(&path) else { continue };
-                let existed = n.property(name.as_str()).is_some();
-                let result = n.add_property(name.as_str(), value.as_slice()).is_ok();
-                if existed {
-                    assert!(!result, "adding a duplicate property must fail");
-                }
-                if result {
-                    let p = n.property(name.as_str()).expect("added property must exist");
-                    assert_eq!(p.value(), value.as_slice());
-                }
-            }
-            Op::SetValue { node, name, value } => {
-                let path = pick_path(&fdt, node);
-                let Some(mut n) = fdt.find_node_mut(&path) else { continue };
-                let Some(mut p) = n.property_mut(name.as_str()) else { continue };
-                if p.set_value(value.as_slice()).is_ok() {
-                    let p = n.property(name.as_str()).expect("property must still exist");
-                    assert_eq!(p.value(), value.as_slice());
-                }
-            }
-            Op::RemoveProperty { node, name } => {
-                let path = pick_path(&fdt, node);
-                let Some(mut n) = fdt.find_node_mut(&path) else { continue };
-                let existed = n.property(name.as_str()).is_some();
-                assert_eq!(n.remove_property(name.as_str()), existed);
-                assert!(n.property(name.as_str()).is_none());
-            }
-            Op::RemoveChild { node, name } => {
-                let path = pick_path(&fdt, node);
-                let Some(mut n) = fdt.find_node_mut(&path) else { continue };
-                let existed = n.child(name.as_str()).is_some();
-                assert_eq!(n.remove_child(name.as_str()), existed);
-                assert!(n.child(name.as_str()).is_none());
-            }
-            Op::RemoveNode { node } => {
-                let path = pick_path(&fdt, node);
-                if path == "/" {
-                    continue; // the root cannot be removed
-                }
-                let Some(n) = fdt.find_node_mut(&path) else { continue };
-                let _ = n.remove();
-            }
-            Op::Compact => fdt.compact(),
-        }
+        op.apply(&mut fdt, &mut paths);
         assert_valid(&fdt);
     }
 });
