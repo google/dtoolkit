@@ -9,7 +9,7 @@
 #![cfg(feature = "write")]
 
 use dtoolkit::fdt::Fdt;
-use dtoolkit::model::{DeviceTree, DeviceTreeNode, DeviceTreeProperty};
+use dtoolkit::model::{DeviceTree, DeviceTreeNode, DeviceTreeNodeBuilder, DeviceTreeProperty};
 use dtoolkit::standard::{AddressSpaceProperties, NodeStandard};
 use dtoolkit::{Node, Property};
 
@@ -314,4 +314,19 @@ fn dma_ranges() {
         0xbbbb_0000_cccc
     );
     assert_eq!(dma_ranges[0].length::<u32>().unwrap(), 0xdddd);
+}
+
+#[test]
+fn node_builder_root_and_children() {
+    let children = ["a", "b"].map(|n| DeviceTreeNode::builder(n).unwrap().build());
+    let root = DeviceTreeNodeBuilder::root()
+        .property(DeviceTreeProperty::new("flag", ()).unwrap())
+        .property(DeviceTreeProperty::new("reg", [0x1000u64, 0x200]).unwrap())
+        .children(children)
+        .build();
+
+    assert_eq!(root.name(), "");
+    assert_eq!(root.property("flag").unwrap().value(), b"");
+    assert_eq!(root.property("reg").unwrap().value().len(), 16);
+    assert_eq!(root.children().count(), 2);
 }
