@@ -445,10 +445,21 @@ pub struct DeviceTreeNodeBuilder {
 }
 
 impl DeviceTreeNodeBuilder {
-    fn new(name: impl Into<String>) -> Result<Self, ModelError> {
+    /// Creates a new [`DeviceTreeNodeBuilder`] with the given name.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ModelError::InvalidNodeName`] if the node name is invalid.
+    pub fn new(name: impl Into<String>) -> Result<Self, ModelError> {
         Ok(Self {
             node: DeviceTreeNode::new(name)?,
         })
+    }
+
+    /// Creates a new [`DeviceTreeNodeBuilder`] for a root node (empty name).
+    #[must_use]
+    pub fn root() -> Self {
+        Self::default()
     }
 
     /// Adds a property to the node.
@@ -462,6 +473,15 @@ impl DeviceTreeNodeBuilder {
     #[must_use]
     pub fn child(mut self, child: DeviceTreeNode) -> Self {
         self.node.add_child(child);
+        self
+    }
+
+    /// Adds multiple children to the node.
+    #[must_use]
+    pub fn children(mut self, children: impl IntoIterator<Item = DeviceTreeNode>) -> Self {
+        for child in children {
+            self.node.add_child(child);
+        }
         self
     }
 
