@@ -14,7 +14,7 @@
 use arbitrary::Arbitrary;
 use dtoolkit::{
     Node, Property, Tree,
-    fdt::{Fdt, FdtNode},
+    fdt::{Fdt, FdtNode, FdtOptions},
     fdt_mut::FdtMut,
 };
 use libfuzzer_sys::fuzz_target;
@@ -153,7 +153,7 @@ impl Op {
                     return;
                 };
                 assert!(n.remove_child(&name), "existing child must be removed");
-                assert!(n.child(&name).is_none());
+                assert!(!n.children().any(|c| c.name() == name));
                 forget_subtree(paths, &join_path(&path, &name));
             }
             Op::RemoveNode { node } => {
@@ -164,11 +164,21 @@ impl Op {
                 let Some(n) = fdt.find_node_mut(&path) else {
                     return;
                 };
-                if n.remove().is_ok() {
-                    forget_subtree(paths, &path);
-                }
+                n.remove().expect("non-root node must be removable");
+                forget_subtree(paths, &path);
             }
-            Op::Compact => fdt.compact(),
+            Op::Compact => {
+                let old_size = fdt.as_read_only().data().len();
+                fdt.compact();
+                let new_size = fdt.as_read_only().data().len();
+                assert!(
+                    new_size <= old_size,
+                    "compacting must not increase the FDT size"
+                );
+                let compacted = fdt.as_read_only().data().to_vec();
+                fdt.compact();
+                assert_eq!(fdt.as_read_only().data(), compacted);
+            }
         }
     }
 }
@@ -222,7 +232,11 @@ fn nth_child_name(node: &FdtNode, index: u8) -> Option<String> {
 }
 
 fn assert_valid(fdt: &FdtMut<&mut [u8]>) {
-    Fdt::new(fdt.as_read_only().data()).expect("FDT must stay valid after every operation");
+    Fdt::with_options(
+        fdt.as_read_only().data(),
+        FdtOptions::new().max_depth(usize::MAX),
+    )
+    .expect("FDT must stay valid after every operation");
 }
 
 fuzz_target!(|ops: Vec<Op>| {
