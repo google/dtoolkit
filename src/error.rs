@@ -15,6 +15,7 @@ use thiserror::Error;
 
 /// An error that can occur when accessing a standard node or property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Error)]
+#[non_exhaustive]
 pub enum StandardError {
     /// There was an error when converting the property value.
     #[error("error occurred when converting the property value: {0}")]
