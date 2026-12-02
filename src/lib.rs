@@ -130,6 +130,13 @@ pub mod model;
 #[cfg(feature = "overlay")]
 pub mod overlay;
 pub mod standard;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+#[allow(
+    dead_code,
+    reason = "shared with integration tests; not every helper is used by unit tests"
+)]
+mod test_dtb;
 mod util;
 mod validate;
 mod values;

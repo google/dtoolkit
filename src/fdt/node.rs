@@ -293,3 +293,39 @@ pub(crate) mod private {
 
     impl core::iter::FusedIterator for FdtChildIter<'_> {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fdt::raw::{FDT_END, FDT_END_NODE, FDT_NOP};
+    use crate::test_dtb::{build_dtb, push_begin_node, push_prop, push_token};
+    use crate::{Node, Tree};
+
+    #[test]
+    fn child_iter_fused_scan_handles_nops_size_cells_only_and_suffix_name() {
+        // `#size-cells` is stored as a suffix of `x#size-cells\0` at offset 1.
+        let strings = b"x#size-cells\0other\0";
+        let mut s = Vec::new();
+        push_begin_node(&mut s, "");
+        push_token(&mut s, FDT_NOP);
+        push_prop(&mut s, 13, &[0]);
+        push_token(&mut s, FDT_NOP);
+        push_prop(&mut s, 1, &3u32.to_be_bytes());
+        push_token(&mut s, FDT_NOP);
+        push_begin_node(&mut s, "child");
+        push_token(&mut s, FDT_END_NODE);
+        push_token(&mut s, FDT_END_NODE);
+        push_token(&mut s, FDT_END);
+
+        let dtb = build_dtb(&s, strings);
+        let fdt = Fdt::new(&dtb).unwrap();
+        let child = fdt.root().children().next().unwrap();
+        assert_eq!(
+            child.parent_address_space(),
+            AddressSpaceProperties {
+                address_cells: DEFAULT_ADDRESS_CELLS,
+                size_cells: 3,
+            }
+        );
+    }
+}

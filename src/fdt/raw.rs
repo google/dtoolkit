@@ -857,3 +857,289 @@ pub(crate) enum RawSubtreeEvent {
     Property(RawProperty),
     EndNode,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dtb::{build_dtb, push_begin_node, push_prop, push_token};
+
+    fn overwrite_with_nops(buf: &mut [u8], start: usize, end: usize) {
+        let (chunks, rem) = buf[start..end].as_chunks_mut::<FDT_TAGSIZE>();
+        assert_eq!(rem, []);
+        for chunk in chunks {
+            *chunk = FDT_NOP.to_be_bytes();
+        }
+    }
+
+    fn shrink_prop(dtb: &mut [u8], prop: RawProperty, new_len: u32) {
+        let len_off = prop.offset() + offset_of!(FdtPropertyHeader, len);
+        dtb[len_off..len_off + FDT_TAGSIZE].copy_from_slice(&new_len.to_be_bytes());
+        let new_end = RawFdt::align_tag_offset(prop.value_offset() + new_len as usize);
+        overwrite_with_nops(dtb, new_end, prop.next_offset());
+    }
+
+    fn node_with_props(props: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut strings = Vec::new();
+        let mut s = Vec::new();
+        push_begin_node(&mut s, "");
+        for (name, value) in props {
+            let off = u32::try_from(strings.len()).unwrap();
+            strings.extend_from_slice(name.as_bytes());
+            strings.push(0);
+            push_prop(&mut s, off, value);
+        }
+        push_token(&mut s, FDT_END_NODE);
+        push_token(&mut s, FDT_END);
+        build_dtb(&s, &strings)
+    }
+
+    fn node_with_children(children: &[&str]) -> Vec<u8> {
+        let mut s = Vec::new();
+        push_begin_node(&mut s, "");
+        for name in children {
+            push_begin_node(&mut s, name);
+            push_token(&mut s, FDT_END_NODE);
+        }
+        push_token(&mut s, FDT_END_NODE);
+        push_token(&mut s, FDT_END);
+        build_dtb(&s, &[])
+    }
+
+    #[test]
+    fn peek_skips_nops_and_reports_offsets() {
+        let mut s = Vec::new();
+        let mut expected = Vec::new();
+        push_token(&mut s, FDT_NOP);
+        expected.push((FDT_BEGIN_NODE, s.len()));
+        push_begin_node(&mut s, "n");
+        push_token(&mut s, FDT_NOP);
+        expected.push((FDT_PROP, s.len()));
+        push_prop(&mut s, 0, &[1, 2, 3, 4]);
+        push_token(&mut s, FDT_NOP);
+        expected.push((FDT_END_NODE, s.len()));
+        push_token(&mut s, FDT_END_NODE);
+        push_token(&mut s, FDT_NOP);
+        expected.push((FDT_END, s.len()));
+        push_token(&mut s, FDT_END);
+
+        let raw = RawFdt::new(&s);
+        let mut cur = RawCursor::new(0);
+        let first = cur.peek(raw).unwrap();
+        assert_eq!((first.tag(), first.offset()), expected[0]);
+        assert_eq!(cur.offset(), 0);
+
+        for exp in expected {
+            let ev = cur.next(raw).unwrap();
+            assert_eq!((ev.tag(), ev.offset()), exp);
+        }
+    }
+
+    #[test]
+    fn skip_nops_up_to_respects_max_bytes() {
+        let mut s = Vec::new();
+        for _ in 0..3 {
+            push_token(&mut s, FDT_NOP);
+        }
+        push_token(&mut s, FDT_END);
+        let raw = RawFdt::new(&s);
+
+        let mut cur = RawCursor::new(0);
+        assert_eq!(
+            cur.skip_nops_up_to(raw, FDT_TAGSIZE + 2).unwrap(),
+            FDT_TAGSIZE
+        );
+        assert_eq!(
+            cur.skip_nops_up_to(raw, 10 * FDT_TAGSIZE).unwrap(),
+            2 * FDT_TAGSIZE
+        );
+        assert_eq!(cur.offset(), 3 * FDT_TAGSIZE);
+    }
+
+    #[test]
+    fn raw_property_rejects_value_past_end() {
+        let raw = RawFdt::new(&[0u8; 16]);
+        let value_off = size_of::<FdtPropertyHeader>();
+        assert_eq!(
+            RawProperty::new(raw, 0, 0, 5).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::InvalidLength, value_off)
+        );
+    }
+
+    #[test]
+    fn subtree_cursor_rejects_property_before_root() {
+        let mut s = Vec::new();
+        push_token(&mut s, FDT_NOP);
+        let prop_off = s.len();
+        push_prop(&mut s, 0, &[]);
+
+        assert_eq!(
+            RawSubtreeCursor::new(0)
+                .next_event(RawFdt::new(&s))
+                .unwrap_err(),
+            FdtParseError::new(FdtErrorKind::BadToken(FDT_PROP), prop_off)
+        );
+    }
+
+    #[test]
+    fn subtree_cursor_rejects_property_after_child() {
+        let mut s = Vec::new();
+        push_begin_node(&mut s, "");
+        push_begin_node(&mut s, "c");
+        push_token(&mut s, FDT_END_NODE);
+        push_token(&mut s, FDT_NOP);
+        let prop_off = s.len();
+        push_token(&mut s, FDT_PROP);
+        push_token(&mut s, u32::MAX);
+
+        let raw = RawFdt::new(&s);
+        let mut cur = RawSubtreeCursor::new(0);
+        for _ in 0..3 {
+            assert!(cur.next_event(raw).unwrap().is_some());
+        }
+        assert_eq!(
+            cur.next_event(raw).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::BadToken(FDT_PROP), prop_off)
+        );
+    }
+
+    #[test]
+    fn subtree_cursor_rejects_end_node_at_depth_zero() {
+        let mut s = Vec::new();
+        push_token(&mut s, FDT_END_NODE);
+        assert_eq!(
+            RawSubtreeCursor::new(0)
+                .next_event(RawFdt::new(&s))
+                .unwrap_err(),
+            FdtParseError::new(FdtErrorKind::BadToken(FDT_END_NODE), 0)
+        );
+    }
+
+    #[test]
+    fn subtree_cursor_rejects_end_inside_subtree() {
+        let mut s = Vec::new();
+        push_begin_node(&mut s, "");
+        let end_off = s.len();
+        push_token(&mut s, FDT_END);
+
+        let raw = RawFdt::new(&s);
+        let mut cur = RawSubtreeCursor::new(0);
+        assert!(cur.next_event(raw).unwrap().is_some());
+        assert_eq!(
+            cur.next_event(raw).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::BadToken(FDT_END), end_off)
+        );
+    }
+
+    #[test]
+    fn subtree_cursor_end_offset_lands_after_matching_end_node() {
+        let mut s = Vec::new();
+        push_begin_node(&mut s, "parent");
+        push_begin_node(&mut s, "child");
+        push_token(&mut s, FDT_END_NODE);
+        push_token(&mut s, FDT_END_NODE);
+        let after_parent = s.len();
+        push_begin_node(&mut s, "sibling");
+        push_token(&mut s, FDT_END_NODE);
+
+        assert_eq!(
+            RawSubtreeCursor::new(0)
+                .end_offset(RawFdt::new(&s))
+                .unwrap(),
+            after_parent
+        );
+    }
+
+    #[test]
+    fn node_children_with_visits_props_across_nops() {
+        let mut s = Vec::new();
+        push_begin_node(&mut s, "");
+        push_token(&mut s, FDT_NOP);
+        push_prop(&mut s, 0, &[1]);
+        push_token(&mut s, FDT_NOP);
+        push_prop(&mut s, 4, &[2, 3]);
+        push_token(&mut s, FDT_NOP);
+        let child_off = s.len();
+        push_begin_node(&mut s, "c");
+        push_token(&mut s, FDT_END_NODE);
+
+        let mut seen = Vec::new();
+        let cur = RawCursor::node_children_with(RawFdt::new(&s), 0, |p| {
+            seen.push((p.nameoff(), p.len()));
+        })
+        .unwrap();
+        assert_eq!(seen, [(0, 1), (4, 2)]);
+        assert_eq!(cur.offset(), child_off);
+    }
+
+    #[test]
+    fn skip_yielded_skips_present_item() {
+        let mut s = Vec::new();
+        push_prop(&mut s, 0, &[1, 2, 3, 4]);
+        let second_off = s.len();
+        push_prop(&mut s, 0, &[5, 6, 7, 8]);
+
+        let raw = RawFdt::new(&s);
+        let mut cur = RawCursor::new(0);
+        cur.skip_yielded(raw, |c| {
+            assert!(c.next_property(raw)?.is_some());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(cur.offset(), second_off);
+    }
+
+    #[test]
+    fn skip_yielded_skips_nops_when_removed() {
+        let mut s = Vec::new();
+        push_prop(&mut s, 0, &[1, 2, 3, 4]);
+        let second_off = s.len();
+        push_prop(&mut s, 0, &[5, 6, 7, 8]);
+        overwrite_with_nops(&mut s, 0, second_off);
+
+        let mut cur = RawCursor::new(0);
+        cur.skip_yielded(RawFdt::new(&s), |_| panic!("should not be called"))
+            .unwrap();
+        assert_eq!(cur.offset(), second_off);
+    }
+
+    #[test]
+    fn cursor_state_property_mut_handles_removal_and_resize() {
+        let mut dtb = node_with_props(&[("p1", &[1; 4]), ("p2", &[2; 8]), ("p3", &[99])]);
+        let mut state = CursorState::Start(RawFdt::new(&dtb).header().off_dt_struct());
+
+        let p1 = state.next_property_mut(RawFdt::new(&dtb)).unwrap();
+        overwrite_with_nops(&mut dtb, p1.offset(), p1.next_offset());
+
+        let p2 = state.next_property_mut(RawFdt::new(&dtb)).unwrap();
+        shrink_prop(&mut dtb, p2, 4);
+
+        let p3 = state.next_property_mut(RawFdt::new(&dtb)).unwrap();
+        assert_eq!(
+            (p3.name(RawFdt::new(&dtb)), p3.value(RawFdt::new(&dtb))),
+            ("p3", &[99][..])
+        );
+        assert!(state.next_property_mut(RawFdt::new(&dtb)).is_none());
+    }
+
+    #[test]
+    fn cursor_state_child_mut_handles_removal() {
+        let mut dtb = node_with_children(&["c1", "c2"]);
+        let mut state = CursorState::Start(RawFdt::new(&dtb).header().off_dt_struct());
+
+        let c1 = state.next_child_mut(RawFdt::new(&dtb), |_| {}).unwrap();
+        let c1_end = RawSubtreeCursor::new(c1)
+            .end_offset(RawFdt::new(&dtb))
+            .unwrap();
+        overwrite_with_nops(&mut dtb, c1 as usize, c1_end);
+
+        let c2 = state.next_child_mut(RawFdt::new(&dtb), |_| {}).unwrap();
+        assert_eq!(
+            RawCursor::new(c2)
+                .enter_node(RawFdt::new(&dtb))
+                .unwrap()
+                .name(RawFdt::new(&dtb)),
+            "c2"
+        );
+        assert!(state.next_child_mut(RawFdt::new(&dtb), |_| {}).is_none());
+    }
+}
