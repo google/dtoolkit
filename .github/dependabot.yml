@@ -10,7 +10,9 @@ version: 2
 
 updates:
   - package-ecosystem: cargo
-    directory: /
+    directories:
+      - /
+      - /benchmarks
     schedule:
       interval: monthly
     cooldown:
