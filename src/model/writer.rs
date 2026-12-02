@@ -85,7 +85,7 @@ impl DeviceTree {
                 .into(),
             version: FDT_VERSION.into(),
             last_comp_version: FDT_LAST_COMP_VERSION.into(),
-            boot_cpuid_phys: 0u32.into(),
+            boot_cpuid_phys: self.boot_cpuid_phys().into(),
             size_dt_strings: u32::try_from(size_dt_strings)
                 .expect("size_dt_strings exceeds u32")
                 .into(),
