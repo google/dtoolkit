@@ -854,8 +854,12 @@ impl<'a> Fdt<'a> {
         FdtToken::try_from(val).map_err(|t| FdtParseError::new(FdtErrorKind::BadToken(t), offset))
     }
 
-    /// Returns a string from the string block.
-    pub(crate) fn string(self, string_block_offset: usize) -> Result<&'a str, FdtParseError> {
+    /// Returns the raw bytes (excluding the NUL terminator) of a string from
+    /// the string block.
+    pub(crate) fn string_bytes(
+        self,
+        string_block_offset: usize,
+    ) -> Result<&'a [u8], FdtParseError> {
         let header = self.header();
         let str_block_start = header.off_dt_strings() as usize;
         let str_block_size = header.size_dt_strings() as usize;
@@ -873,10 +877,18 @@ impl<'a> Fdt<'a> {
             .get(str_start..str_block_end)
             .ok_or(FdtParseError::new(FdtErrorKind::InvalidOffset, str_start))?;
 
-        match CStr::from_bytes_until_nul(slice).map(CStr::to_str) {
-            Ok(Ok(val)) => Ok(val),
-            _ => Err(FdtParseError::new(FdtErrorKind::InvalidString, str_start)),
-        }
+        CStr::from_bytes_until_nul(slice)
+            .map(CStr::to_bytes)
+            .map_err(|_| FdtParseError::new(FdtErrorKind::InvalidString, str_start))
+    }
+
+    /// Returns a string from the string block.
+    pub(crate) fn string(self, string_block_offset: usize) -> Result<&'a str, FdtParseError> {
+        let bytes = self.string_bytes(string_block_offset)?;
+        core::str::from_utf8(bytes).map_err(|_| {
+            let str_start = self.header().off_dt_strings() as usize + string_block_offset;
+            FdtParseError::new(FdtErrorKind::InvalidString, str_start)
+        })
     }
 
     pub(crate) fn find_string_end(self, start: usize) -> Result<usize, FdtParseError> {

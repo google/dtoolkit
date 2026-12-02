@@ -357,8 +357,7 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// Panics if the [`FdtMut`] structure was constructed using an
     /// `*_unchecked` constructor and the FDT is not valid.
     pub fn children_mut(&mut self) -> private::FdtChildMutIter<'_, B> {
-        let address_space = self.as_read_only().address_space();
-        private::FdtChildMutIter::new(self.data, self.offset, address_space)
+        private::FdtChildMutIter::new(self.data, self.offset)
     }
 
     /// Returns a read only view of this node.
@@ -399,6 +398,7 @@ impl<B: FdtBuffer> Display for FdtNodeMut<'_, B> {
 }
 
 pub(crate) mod private {
+    use crate::fdt::node::AddressSpaceCollector;
     use crate::fdt::raw::CursorState;
     use crate::fdt_mut::buffer::FdtBuffer;
     use crate::fdt_mut::{FdtMut, FdtNodeMut};
@@ -413,14 +413,10 @@ pub(crate) mod private {
     }
 
     impl<'a, B: FdtBuffer> FdtChildMutIter<'a, B> {
-        pub(super) const fn new(
-            data: &'a mut FdtMut<B>,
-            parent_offset: u32,
-            parent_address_space: AddressSpaceProperties,
-        ) -> Self {
+        pub(super) fn new(data: &'a mut FdtMut<B>, parent_offset: u32) -> Self {
             Self {
                 data,
-                parent_address_space,
+                parent_address_space: AddressSpaceProperties::default(),
                 state: CursorState::Start(parent_offset),
             }
         }
@@ -431,7 +427,16 @@ pub(crate) mod private {
         ///
         /// Panics if the underlying device tree data is invalid.
         pub fn next(&mut self) -> Option<FdtNodeMut<'_, B>> {
-            let offset = self.state.next_child_mut(self.data.as_read_only())?;
+            let fdt = self.data.as_read_only();
+            let mut collector = None;
+            let offset = self.state.next_child_mut(fdt, |prop| {
+                collector
+                    .get_or_insert_with(AddressSpaceCollector::new)
+                    .visit(fdt, prop);
+            })?;
+            if let Some(collector) = collector {
+                self.parent_address_space = collector.finish();
+            }
             Some(FdtNodeMut {
                 offset,
                 parent_address_space: self.parent_address_space,

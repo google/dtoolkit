@@ -43,10 +43,17 @@ impl RawCursor {
     }
 
     /// Constructs a cursor at the first child (or `FDT_END_NODE`) of the node
-    /// at `parent_offset`.
-    fn node_children(fdt: Fdt<'_>, parent_offset: u32) -> Result<Self, FdtParseError> {
+    /// at `parent_offset`, invoking `on_prop` for each skipped property of the
+    /// parent.
+    fn node_children_with(
+        fdt: Fdt<'_>,
+        parent_offset: u32,
+        mut on_prop: impl FnMut(RawProperty),
+    ) -> Result<Self, FdtParseError> {
         let mut cursor = Self::node_body(fdt, parent_offset)?;
-        cursor.skip_properties(fdt)?;
+        while let Some(prop) = cursor.next_property(fdt)? {
+            on_prop(prop);
+        }
         Ok(cursor)
     }
 
@@ -201,12 +208,6 @@ impl RawCursor {
                 self.offset(),
             )),
         }
-    }
-
-    /// Skips consecutive `FDT_PROP` (and NOP) tokens.
-    fn skip_properties(&mut self, fdt: Fdt<'_>) -> Result<(), FdtParseError> {
-        while self.next_property(fdt)?.is_some() {}
-        Ok(())
     }
 
     /// Skips the node subtree at `self.offset`, stopping after its matching
@@ -426,17 +427,25 @@ impl CursorState {
         )
     }
 
-    pub(crate) fn next_child(&mut self, fdt: Fdt<'_>) -> Option<u32> {
+    pub(crate) fn next_child(
+        &mut self,
+        fdt: Fdt<'_>,
+        on_prop: impl FnMut(RawProperty),
+    ) -> Option<u32> {
         self.step(
-            |parent| RawCursor::node_children(fdt, parent),
+            |parent| RawCursor::node_children_with(fdt, parent, on_prop),
             |c| c.skip_node(fdt),
             |c| c.peek_child(fdt),
         )
     }
 
-    pub(crate) fn next_child_mut(&mut self, fdt: Fdt<'_>) -> Option<u32> {
+    pub(crate) fn next_child_mut(
+        &mut self,
+        fdt: Fdt<'_>,
+        on_prop: impl FnMut(RawProperty),
+    ) -> Option<u32> {
         self.step(
-            |parent| RawCursor::node_children(fdt, parent),
+            |parent| RawCursor::node_children_with(fdt, parent, on_prop),
             |c| c.skip_yielded(fdt, |c| c.skip_node(fdt)),
             |c| c.peek_child(fdt),
         )

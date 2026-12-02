@@ -1147,3 +1147,27 @@ fn child_iter_is_fused() {
     assert_fused(fdt.root().children(), 2);
     assert_fused(fdt.find_node("/child2").unwrap().children(), 0);
 }
+
+#[test]
+fn child_iter_parent_address_space_falls_back_on_malformed() {
+    let strings = b"#address-cells\0#size-cells\0";
+    let mut structure = Vec::new();
+    push_begin_node(&mut structure, "");
+    // Malformed #address-cells (1 byte) followed by a valid duplicate (should
+    // still fall back to default 2, matching NodeStandard::address_space).
+    push_prop(&mut structure, 0, &[1]);
+    push_prop(&mut structure, 0, &3u32.to_be_bytes());
+    // Valid #size-cells = 2.
+    push_prop(&mut structure, 15, &2u32.to_be_bytes());
+    push_begin_node(&mut structure, "child");
+    push_token(&mut structure, FDT_END_NODE);
+    push_token(&mut structure, FDT_END_NODE);
+    push_token(&mut structure, FDT_END);
+
+    let dtb = build_dtb(&structure, strings);
+    let fdt = Fdt::new(&dtb).unwrap();
+    let child = fdt.root().children().next().unwrap();
+    assert_eq!(child.parent_address_space(), fdt.root().address_space());
+    assert_eq!(child.parent_address_space().address_cells, 2);
+    assert_eq!(child.parent_address_space().size_cells, 2);
+}

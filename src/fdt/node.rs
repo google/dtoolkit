@@ -11,12 +11,12 @@
 use core::fmt::{self, Display, Formatter};
 
 use super::Fdt;
-use crate::Node;
 use crate::fdt::event::FdtEventIter;
 use crate::fdt::property::{FdtPropIter, FdtProperty};
-use crate::fdt::raw::RawCursor;
-use crate::standard::{AddressSpaceProperties, NodeStandard};
+use crate::fdt::raw::{RawCursor, RawProperty};
+use crate::standard::{AddressSpaceProperties, DEFAULT_ADDRESS_CELLS, DEFAULT_SIZE_CELLS};
 use crate::util::write_indent;
+use crate::{FromPropertyValue, Node};
 
 /// A node in a flattened device tree.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +59,7 @@ impl<'a> Node<'a> for FdtNode<'a> {
     /// [`Fdt::new_unchecked`] or [`Fdt::from_raw_unchecked`] and the FDT is not
     /// valid.
     fn children(self) -> private::FdtChildIter<'a> {
-        private::FdtChildIter::new(self.fdt, self.offset, self.address_space())
+        private::FdtChildIter::new(self.fdt, self.offset)
     }
 
     fn parent_address_space(self) -> AddressSpaceProperties {
@@ -206,7 +206,47 @@ impl Display for FdtNode<'_> {
     }
 }
 
+/// Collects `#address-cells` and `#size-cells` while skipping a node's
+/// properties.
+pub(crate) struct AddressSpaceCollector {
+    address_cells: Option<u32>,
+    size_cells: Option<u32>,
+}
+
+impl AddressSpaceCollector {
+    pub(crate) const fn new() -> Self {
+        Self {
+            address_cells: None,
+            size_cells: None,
+        }
+    }
+
+    pub(crate) fn visit(&mut self, fdt: Fdt<'_>, prop: RawProperty) {
+        if self.address_cells.is_some() && self.size_cells.is_some() {
+            return;
+        }
+        let name = fdt
+            .string_bytes(prop.nameoff() as usize)
+            .expect("Fdt should be valid");
+        if self.address_cells.is_none() && name == b"#address-cells" {
+            self.address_cells =
+                Some(u32::from_property_value(prop.value(fdt)).unwrap_or(DEFAULT_ADDRESS_CELLS));
+        } else if self.size_cells.is_none() && name == b"#size-cells" {
+            self.size_cells =
+                Some(u32::from_property_value(prop.value(fdt)).unwrap_or(DEFAULT_SIZE_CELLS));
+        }
+    }
+
+    pub(crate) fn finish(self) -> AddressSpaceProperties {
+        AddressSpaceProperties {
+            address_cells: self.address_cells.unwrap_or(DEFAULT_ADDRESS_CELLS),
+            size_cells: self.size_cells.unwrap_or(DEFAULT_SIZE_CELLS),
+        }
+    }
+}
+
 pub(crate) mod private {
+    use super::AddressSpaceCollector;
     use crate::fdt::raw::CursorState;
     use crate::fdt::{Fdt, FdtNode};
     use crate::standard::AddressSpaceProperties;
@@ -220,15 +260,11 @@ pub(crate) mod private {
     }
 
     impl<'a> FdtChildIter<'a> {
-        pub(super) const fn new(
-            fdt: Fdt<'a>,
-            parent_offset: u32,
-            parent_address_space: AddressSpaceProperties,
-        ) -> Self {
+        pub(super) fn new(fdt: Fdt<'a>, parent_offset: u32) -> Self {
             Self {
                 fdt,
                 state: CursorState::Start(parent_offset),
-                parent_address_space,
+                parent_address_space: AddressSpaceProperties::default(),
             }
         }
     }
@@ -237,9 +273,18 @@ pub(crate) mod private {
         type Item = FdtNode<'a>;
 
         fn next(&mut self) -> Option<Self::Item> {
-            let offset = self.state.next_child(self.fdt)?;
+            let fdt = self.fdt;
+            let mut collector = None;
+            let offset = self.state.next_child(fdt, |prop| {
+                collector
+                    .get_or_insert_with(AddressSpaceCollector::new)
+                    .visit(fdt, prop);
+            })?;
+            if let Some(collector) = collector {
+                self.parent_address_space = collector.finish();
+            }
             Some(FdtNode {
-                fdt: self.fdt,
+                fdt,
                 offset,
                 parent_address_space: self.parent_address_space,
             })
