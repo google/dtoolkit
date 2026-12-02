@@ -27,6 +27,21 @@ fn dtb_in_array<const N: usize>(dtb: &[u8]) -> [u8; N] {
 }
 
 #[test]
+fn set_boot_cpuid_phys() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut data = *dtb;
+    for cpuid in [0x1234_5678, u32::MAX, 0] {
+        let mut fdt = FdtMut::new(data.as_mut_slice()).unwrap();
+        fdt.set_boot_cpuid_phys(cpuid);
+        assert_eq!(fdt.as_read_only().boot_cpuid_phys(), cpuid);
+        assert_eq!(Fdt::new(&data).unwrap().boot_cpuid_phys(), cpuid);
+        assert_eq!(&data[28..32], &cpuid.to_be_bytes());
+        assert_eq!(&data[..28], &dtb[..28]);
+        assert_eq!(&data[32..], &dtb[32..]);
+    }
+}
+
+#[test]
 fn modify_property_in_place() {
     let dtb = include_bytes!("dtb/test_props.dtb");
     let mut data = dtb.to_vec();

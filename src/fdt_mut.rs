@@ -184,6 +184,11 @@ impl<B: FdtBuffer> FdtMut<B> {
         }
     }
 
+    /// Sets the physical ID of the system's boot CPU in the FDT header.
+    pub fn set_boot_cpuid_phys(&mut self, boot_cpuid_phys: u32) {
+        self.header_mut().boot_cpuid_phys.set(boot_cpuid_phys);
+    }
+
     /// Returns the root node of the device tree.
     pub fn root_mut(&mut self) -> FdtNodeMut<'_, B> {
         let root = self.as_read_only().root();

@@ -49,6 +49,7 @@ pub struct DeviceTree {
     pub root: DeviceTreeNode,
     /// The memory reservations for this device tree.
     pub memory_reservations: Vec<MemoryReservation>,
+    boot_cpuid_phys: u32,
 }
 
 impl<'a> Tree<'a> for &'a DeviceTree {
@@ -73,6 +74,7 @@ impl DeviceTree {
         Self {
             root: DeviceTreeNode::new_unchecked(""),
             memory_reservations: Vec::new(),
+            boot_cpuid_phys: 0,
         }
     }
 
@@ -97,7 +99,19 @@ impl DeviceTree {
         DeviceTree {
             root,
             memory_reservations,
+            boot_cpuid_phys: fdt.boot_cpuid_phys(),
         }
+    }
+
+    /// Returns the physical ID of the system's boot CPU.
+    #[must_use]
+    pub fn boot_cpuid_phys(&self) -> u32 {
+        self.boot_cpuid_phys
+    }
+
+    /// Sets the physical ID of the system's boot CPU.
+    pub fn set_boot_cpuid_phys(&mut self, boot_cpuid_phys: u32) {
+        self.boot_cpuid_phys = boot_cpuid_phys;
     }
 
     /// Returns a read-only view of the root node of the device tree.
