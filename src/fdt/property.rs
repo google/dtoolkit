@@ -12,7 +12,7 @@ use core::fmt::{self, Display, Formatter, Write};
 use core::mem::size_of;
 
 use super::Fdt;
-use super::raw::CursorState;
+use super::raw::{CursorState, RawFdt, RawProperty};
 use crate::Property;
 use crate::util::write_indent;
 
@@ -30,6 +30,15 @@ impl<'a> Property<'a> for FdtProperty<'a> {
 
     fn value(self) -> &'a [u8] {
         self.value
+    }
+}
+
+impl<'a> FdtProperty<'a> {
+    pub(crate) fn from_raw(raw: RawProperty, fdt: RawFdt<'a>) -> Self {
+        Self {
+            name: raw.name(fdt),
+            value: raw.value(fdt),
+        }
     }
 }
 
@@ -135,9 +144,10 @@ impl<'a> Iterator for FdtPropIter<'a> {
     type Item = FdtProperty<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        let raw = self.fdt.raw;
         self.state
-            .next_property(self.fdt)
-            .map(|p| p.to_property(self.fdt))
+            .next_property(raw)
+            .map(|p| FdtProperty::from_raw(p, raw))
     }
 }
 

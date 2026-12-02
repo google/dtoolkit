@@ -43,7 +43,7 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// Finds property `name`, or returns the cursor at the end of the property
     /// section.
     fn find_raw_property(&self, name: &str) -> PropSearch {
-        let fdt = self.data.as_read_only();
+        let fdt = self.data.as_raw();
         let mut cursor = RawCursor::node_body(fdt, self.offset).expect("Fdt should be valid");
         while let Some(prop) = cursor.next_property(fdt).expect("Fdt should be valid") {
             if prop.name(fdt) == name {
@@ -137,7 +137,7 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
 
         let val_len_u32 = u32::try_from(val_len).expect("len fits in u32");
         let raw = RawProperty::new(
-            self.data.as_read_only(),
+            self.data.as_raw(),
             cursor.offset_u32(),
             nameoff,
             val_len_u32,
@@ -235,7 +235,7 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         let node = self.as_read_only();
         let parent_address_space = node.address_space();
         let end_offset = RawSubtreeCursor::new(self.offset)
-            .end_offset(node.fdt)
+            .end_offset(node.fdt.raw)
             .expect("Fdt should be valid");
         let insert_offset = end_offset - FDT_TAGSIZE;
 
@@ -337,7 +337,7 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
             return Err(FdtMutError::RemoveRootNode);
         }
         let end_offset = RawSubtreeCursor::new(self.offset)
-            .end_offset(fdt)
+            .end_offset(fdt.raw)
             .expect("Fdt should be valid");
 
         self.data
@@ -427,12 +427,12 @@ pub(crate) mod private {
         ///
         /// Panics if the underlying device tree data is invalid.
         pub fn next(&mut self) -> Option<FdtNodeMut<'_, B>> {
-            let fdt = self.data.as_read_only();
+            let raw = self.data.as_raw();
             let mut collector = None;
-            let offset = self.state.next_child_mut(fdt, |prop| {
+            let offset = self.state.next_child_mut(raw, |prop| {
                 collector
                     .get_or_insert_with(AddressSpaceCollector::new)
-                    .visit(fdt, prop);
+                    .visit(raw, prop);
             })?;
             if let Some(collector) = collector {
                 self.parent_address_space = collector.finish();

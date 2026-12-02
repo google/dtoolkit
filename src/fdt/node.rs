@@ -13,7 +13,7 @@ use core::fmt::{self, Display, Formatter};
 use super::Fdt;
 use crate::fdt::event::FdtEventIter;
 use crate::fdt::property::{FdtPropIter, FdtProperty};
-use crate::fdt::raw::{RawCursor, RawProperty};
+use crate::fdt::raw::{RawCursor, RawFdt, RawProperty};
 use crate::standard::{AddressSpaceProperties, DEFAULT_ADDRESS_CELLS, DEFAULT_SIZE_CELLS};
 use crate::util::write_indent;
 use crate::{FromPropertyValue, Node};
@@ -42,9 +42,9 @@ impl<'a> Node<'a> for FdtNode<'a> {
     /// valid.
     fn name(self) -> &'a str {
         RawCursor::new(self.offset)
-            .enter_node(self.fdt)
+            .enter_node(self.fdt.raw)
             .expect("Fdt should be valid")
-            .name(self.fdt)
+            .name(self.fdt.raw)
     }
 
     fn properties(self) -> FdtPropIter<'a> {
@@ -221,7 +221,7 @@ impl AddressSpaceCollector {
         }
     }
 
-    pub(crate) fn visit(&mut self, fdt: Fdt<'_>, prop: RawProperty) {
+    pub(crate) fn visit(&mut self, fdt: RawFdt<'_>, prop: RawProperty) {
         if self.address_cells.is_some() && self.size_cells.is_some() {
             return;
         }
@@ -273,18 +273,18 @@ pub(crate) mod private {
         type Item = FdtNode<'a>;
 
         fn next(&mut self) -> Option<Self::Item> {
-            let fdt = self.fdt;
+            let raw = self.fdt.raw;
             let mut collector = None;
-            let offset = self.state.next_child(fdt, |prop| {
+            let offset = self.state.next_child(raw, |prop| {
                 collector
                     .get_or_insert_with(AddressSpaceCollector::new)
-                    .visit(fdt, prop);
+                    .visit(raw, prop);
             })?;
             if let Some(collector) = collector {
                 self.parent_address_space = collector.finish();
             }
             Some(FdtNode {
-                fdt,
+                fdt: self.fdt,
                 offset,
                 parent_address_space: self.parent_address_space,
             })

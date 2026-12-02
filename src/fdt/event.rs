@@ -71,17 +71,15 @@ impl<'a> Iterator for FdtEventIter<'a> {
     type Item = FdtEvent<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (event, depth) = self
-            .cursor
-            .next_event(self.fdt)
-            .expect("Fdt should be valid")?;
+        let raw = self.fdt.raw;
+        let (event, depth) = self.cursor.next_event(raw).expect("Fdt should be valid")?;
         Some(match event {
             RawSubtreeEvent::BeginNode(node) => FdtEvent::BeginNode {
-                name: node.name(self.fdt),
-                offset: node.offset() - self.fdt.header().off_dt_struct() as usize,
+                name: node.name(raw),
+                offset: node.offset() - raw.header().off_dt_struct() as usize,
                 depth,
             },
-            RawSubtreeEvent::Property(prop) => FdtEvent::Property(prop.to_property(self.fdt)),
+            RawSubtreeEvent::Property(prop) => FdtEvent::Property(FdtProperty::from_raw(prop, raw)),
             RawSubtreeEvent::EndNode => FdtEvent::EndNode { depth },
         })
     }

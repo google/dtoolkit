@@ -21,7 +21,6 @@ pub(crate) mod node;
 pub(crate) mod property;
 pub(crate) mod raw;
 
-use core::ffi::CStr;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::iter::FusedIterator;
 use core::mem::offset_of;
@@ -29,128 +28,20 @@ use core::ptr;
 
 use zerocopy::FromBytes;
 use zerocopy::byteorder::big_endian;
-// Glob import to avoid duplicate import errors if the `derive` feature is
-// enabled on `zerocopy`. See https://github.com/google/zerocopy/issues/1587.
-#[allow(clippy::wildcard_imports)]
-use zerocopy_derive::*;
 
 pub use self::event::{FdtEvent, FdtEventIter};
 pub use self::node::FdtNode;
 pub use self::property::FdtProperty;
-use self::raw::{RawSubtreeCursor, RawSubtreeEvent};
+pub(crate) use self::raw::{
+    FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_LAST_COMP_VERSION, FDT_MAGIC, FDT_NOP, FDT_TAGSIZE,
+    FDT_VERSION, FdtHeader, FdtPropertyHeader, FdtToken, RawFdt,
+};
 use crate::error::{FdtErrorKind, FdtParseError};
 use crate::memreserve::{MemoryReservation, RawMemoryReservation};
 use crate::{Node, Tree};
 
-/// Version of the FDT specification supported by this library.
-pub(crate) const FDT_VERSION: u32 = 17;
-pub(crate) const FDT_LAST_COMP_VERSION: u32 = 16;
-pub(crate) const FDT_TAGSIZE: usize = size_of::<u32>();
-pub(crate) const FDT_MAGIC: u32 = 0xd00d_feed;
-pub(crate) const FDT_BEGIN_NODE: u32 = 0x1;
-pub(crate) const FDT_END_NODE: u32 = 0x2;
-pub(crate) const FDT_END: u32 = 0x9;
-pub(crate) const FDT_PROP: u32 = 0x3;
-pub(crate) const FDT_NOP: u32 = 0x4;
-
 /// Default maximum allowed node nesting depth (including the root node).
 const DEFAULT_MAX_DEPTH: usize = 64;
-
-#[repr(C, packed)]
-#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Unaligned, Immutable, KnownLayout)]
-pub(crate) struct FdtHeader {
-    /// Magic number of the device tree.
-    pub(crate) magic: big_endian::U32,
-    /// Total size of the device tree.
-    pub(crate) totalsize: big_endian::U32,
-    /// Offset of the device tree structure.
-    pub(crate) off_dt_struct: big_endian::U32,
-    /// Offset of the device tree strings.
-    pub(crate) off_dt_strings: big_endian::U32,
-    /// Offset of the memory reservation map.
-    pub(crate) off_mem_rsvmap: big_endian::U32,
-    /// Version of the device tree.
-    pub(crate) version: big_endian::U32,
-    /// Last compatible version of the device tree.
-    pub(crate) last_comp_version: big_endian::U32,
-    /// Physical ID of the boot CPU.
-    pub(crate) boot_cpuid_phys: big_endian::U32,
-    /// Size of the device tree strings.
-    pub(crate) size_dt_strings: big_endian::U32,
-    /// Size of the device tree structure.
-    pub(crate) size_dt_struct: big_endian::U32,
-}
-
-impl FdtHeader {
-    pub(crate) fn magic(&self) -> u32 {
-        self.magic.get()
-    }
-
-    pub(crate) fn totalsize(&self) -> u32 {
-        self.totalsize.get()
-    }
-
-    pub(crate) fn off_dt_struct(&self) -> u32 {
-        self.off_dt_struct.get()
-    }
-
-    pub(crate) fn off_dt_strings(&self) -> u32 {
-        self.off_dt_strings.get()
-    }
-
-    pub(crate) fn off_mem_rsvmap(&self) -> u32 {
-        self.off_mem_rsvmap.get()
-    }
-
-    pub(crate) fn version(&self) -> u32 {
-        self.version.get()
-    }
-
-    pub(crate) fn last_comp_version(&self) -> u32 {
-        self.last_comp_version.get()
-    }
-
-    pub(crate) fn boot_cpuid_phys(&self) -> u32 {
-        self.boot_cpuid_phys.get()
-    }
-
-    pub(crate) fn size_dt_strings(&self) -> u32 {
-        self.size_dt_strings.get()
-    }
-
-    pub(crate) fn size_dt_struct(&self) -> u32 {
-        self.size_dt_struct.get()
-    }
-}
-
-#[repr(C, packed)]
-#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Unaligned, Immutable, KnownLayout)]
-pub(crate) struct FdtPropertyHeader {
-    tag: big_endian::U32,
-    len: big_endian::U32,
-    nameoff: big_endian::U32,
-}
-
-impl FdtPropertyHeader {
-    #[must_use]
-    pub(crate) fn new(len: u32, nameoff: u32) -> Self {
-        Self {
-            tag: FDT_PROP.into(),
-            len: len.into(),
-            nameoff: nameoff.into(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn len(&self) -> u32 {
-        self.len.get()
-    }
-
-    #[must_use]
-    pub(crate) fn nameoff(&self) -> u32 {
-        self.nameoff.get()
-    }
-}
 
 /// Configuration options for parsing and validating an [`Fdt`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -216,7 +107,7 @@ impl FdtOptions {
 /// A flattened device tree.
 #[derive(Clone, Copy)]
 pub struct Fdt<'a> {
-    pub(crate) data: &'a [u8],
+    pub(crate) raw: RawFdt<'a>,
 }
 
 impl Debug for Fdt<'_> {
@@ -224,46 +115,9 @@ impl Debug for Fdt<'_> {
         write!(
             f,
             "Fdt {{ data: {} bytes at {:?} }}",
-            self.data.len(),
-            self.data.as_ptr()
+            self.raw.data().len(),
+            self.raw.data().as_ptr()
         )
-    }
-}
-
-/// A token in the device tree structure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum FdtToken {
-    BeginNode,
-    EndNode,
-    Prop,
-    Nop,
-    End,
-}
-
-impl FdtToken {
-    pub(crate) const fn tag(self) -> u32 {
-        match self {
-            Self::BeginNode => FDT_BEGIN_NODE,
-            Self::EndNode => FDT_END_NODE,
-            Self::Prop => FDT_PROP,
-            Self::Nop => FDT_NOP,
-            Self::End => FDT_END,
-        }
-    }
-}
-
-impl TryFrom<u32> for FdtToken {
-    type Error = u32;
-
-    fn try_from(value: u32) -> Result<Self, Self::Error> {
-        match value {
-            FDT_BEGIN_NODE => Ok(FdtToken::BeginNode),
-            FDT_END_NODE => Ok(FdtToken::EndNode),
-            FDT_PROP => Ok(FdtToken::Prop),
-            FDT_NOP => Ok(FdtToken::Nop),
-            FDT_END => Ok(FdtToken::End),
-            _ => Err(value),
-        }
     }
 }
 
@@ -350,7 +204,9 @@ impl<'a> Fdt<'a> {
     /// related types may panic.
     #[must_use]
     pub fn new_unchecked(data: &'a [u8]) -> Self {
-        Self { data }
+        Self {
+            raw: RawFdt::new(data),
+        }
     }
 
     /// Creates a new `Fdt` from the given pointer without validation.
@@ -505,7 +361,7 @@ impl<'a> Fdt<'a> {
     }
 
     fn validate(self, options: &FdtOptions) -> Result<(), FdtParseError> {
-        if self.data.len() < size_of::<FdtHeader>() {
+        if self.raw.data().len() < size_of::<FdtHeader>() {
             return Err(FdtParseError::new(FdtErrorKind::InvalidLength, 0));
         }
 
@@ -525,7 +381,7 @@ impl<'a> Fdt<'a> {
         }
 
         let totalsize = header.totalsize() as usize;
-        if totalsize != self.data.len() || totalsize > options.max_size {
+        if totalsize != self.raw.data().len() || totalsize > options.max_size {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidLength,
                 offset_of!(FdtHeader, totalsize),
@@ -539,12 +395,16 @@ impl<'a> Fdt<'a> {
         let off_dt_struct = header.off_dt_struct();
         let offset = off_dt_struct as usize;
         // Check root node
-        self.expect_token(offset, FdtToken::BeginNode)?;
+        self.raw.expect_token(offset, FdtToken::BeginNode)?;
 
-        let end_offset = self.validate_structure(off_dt_struct, options)?;
+        let end_offset = self.raw.validate_structure(
+            off_dt_struct,
+            options.strict_name_length,
+            options.max_depth,
+        )?;
 
         // Check FDT_END
-        self.expect_token(end_offset, FdtToken::End)?;
+        self.raw.expect_token(end_offset, FdtToken::End)?;
 
         // Validate that the entire structure block fits within what the header
         // declares in `size_dt_struct`.
@@ -569,71 +429,9 @@ impl<'a> Fdt<'a> {
         }
     }
 
-    fn expect_token(self, offset: usize, expected: FdtToken) -> Result<(), FdtParseError> {
-        let token = self.read_token(offset)?;
-        if token == expected {
-            Ok(())
-        } else {
-            Err(FdtParseError::new(
-                FdtErrorKind::BadToken(token.tag()),
-                offset,
-            ))
-        }
-    }
-    fn validate_structure(
-        self,
-        start_offset: u32,
-        options: &FdtOptions,
-    ) -> Result<usize, FdtParseError> {
-        let mut cursor = RawSubtreeCursor::new(start_offset);
-
-        while let Some((event, depth)) = cursor.next_event(self)? {
-            match event {
-                RawSubtreeEvent::BeginNode(node) => {
-                    if depth >= options.max_depth {
-                        return Err(FdtParseError::new(
-                            FdtErrorKind::MaxDepthExceeded,
-                            node.offset(),
-                        ));
-                    }
-                    let name = core::str::from_utf8(node.name_bytes(self)).map_err(|_| {
-                        FdtParseError::new(FdtErrorKind::InvalidString, node.name_offset())
-                    })?;
-                    if depth == 0 {
-                        if !name.is_empty() {
-                            return Err(FdtParseError::new(
-                                FdtErrorKind::InvalidNodeName,
-                                node.name_offset(),
-                            ));
-                        }
-                    } else if name.is_empty()
-                        || !crate::validate::is_valid_node_name(name, options.strict_name_length)
-                    {
-                        return Err(FdtParseError::new(
-                            FdtErrorKind::InvalidNodeName,
-                            node.name_offset(),
-                        ));
-                    }
-                }
-                RawSubtreeEvent::Property(prop) => {
-                    let name = self.string(prop.nameoff() as usize)?;
-                    if !crate::validate::is_valid_property_name(name, options.strict_name_length) {
-                        return Err(FdtParseError::new(
-                            FdtErrorKind::InvalidPropertyName,
-                            prop.offset() + offset_of!(FdtPropertyHeader, nameoff),
-                        ));
-                    }
-                }
-                RawSubtreeEvent::EndNode => {}
-            }
-        }
-
-        Ok(cursor.offset())
-    }
-
     fn validate_header(self) -> Result<(), FdtParseError> {
         let header = self.header();
-        let data = &self.data;
+        let data = self.raw.data();
 
         let off_mem_rsvmap = header.off_mem_rsvmap() as usize;
         let off_dt_struct = header.off_dt_struct() as usize;
@@ -707,15 +505,13 @@ impl<'a> Fdt<'a> {
 
     /// Returns the header of the device tree.
     pub(crate) fn header(self) -> &'a FdtHeader {
-        let (header, _remaining_bytes) = FdtHeader::ref_from_prefix(self.data)
-            .expect("new() checks if the slice is at least as big as the header");
-        header
+        self.raw.header()
     }
 
     /// Returns the underlying data slice of the FDT.
     #[must_use]
     pub fn data(self) -> &'a [u8] {
-        self.data
+        self.raw.data()
     }
 
     /// Returns the version of the FDT.
@@ -749,7 +545,7 @@ impl<'a> Fdt<'a> {
         let start = header.off_mem_rsvmap() as usize;
         let end = header.off_dt_struct() as usize;
         MemoryReservationIter {
-            data: &self.data[start..end],
+            data: &self.raw.data()[start..end],
         }
     }
 
@@ -847,78 +643,15 @@ impl<'a> Fdt<'a> {
         self.root().events()
     }
 
-    pub(crate) fn read_token(self, offset: usize) -> Result<FdtToken, FdtParseError> {
-        let val = big_endian::U32::ref_from_prefix(self.data_at_offset(offset)?)
-            .map(|(val, _)| val.get())
-            .map_err(|_e| FdtParseError::new(FdtErrorKind::InvalidLength, offset))?;
-        FdtToken::try_from(val).map_err(|t| FdtParseError::new(FdtErrorKind::BadToken(t), offset))
-    }
-
-    /// Returns the raw bytes (excluding the NUL terminator) of a string from
-    /// the string block.
-    pub(crate) fn string_bytes(
-        self,
-        string_block_offset: usize,
-    ) -> Result<&'a [u8], FdtParseError> {
-        let header = self.header();
-        let str_block_start = header.off_dt_strings() as usize;
-        let str_block_size = header.size_dt_strings() as usize;
-        if string_block_offset >= str_block_size {
-            return Err(FdtParseError::new(
-                FdtErrorKind::InvalidLength,
-                str_block_start.saturating_add(string_block_offset),
-            ));
-        }
-
-        let str_block_end = str_block_start + str_block_size;
-        let str_start = str_block_start + string_block_offset;
-        let slice = self
-            .data
-            .get(str_start..str_block_end)
-            .ok_or(FdtParseError::new(FdtErrorKind::InvalidOffset, str_start))?;
-
-        CStr::from_bytes_until_nul(slice)
-            .map(CStr::to_bytes)
-            .map_err(|_| FdtParseError::new(FdtErrorKind::InvalidString, str_start))
-    }
-
-    /// Returns a string from the string block.
-    pub(crate) fn string(self, string_block_offset: usize) -> Result<&'a str, FdtParseError> {
-        let bytes = self.string_bytes(string_block_offset)?;
-        core::str::from_utf8(bytes).map_err(|_| {
-            let str_start = self.header().off_dt_strings() as usize + string_block_offset;
-            FdtParseError::new(FdtErrorKind::InvalidString, str_start)
-        })
-    }
-
-    pub(crate) fn find_string_end(self, start: usize) -> Result<usize, FdtParseError> {
-        let mut offset = start;
-        loop {
-            match self.data.get(offset) {
-                Some(0) => return Ok(offset + 1),
-                Some(_) => {}
-                None => return Err(FdtParseError::new(FdtErrorKind::InvalidString, start)),
-            }
-            offset += 1;
-        }
-    }
-
-    pub(crate) fn data_at_offset(&self, offset: usize) -> Result<&[u8], FdtParseError> {
-        self.data
-            .get(offset..)
-            .ok_or_else(|| FdtParseError::new(FdtErrorKind::InvalidOffset, offset))
-    }
-
     pub(crate) fn align_tag_offset(offset: usize) -> usize {
-        debug_assert!(offset <= isize::MAX.cast_unsigned());
-        offset.next_multiple_of(FDT_TAGSIZE)
+        RawFdt::align_tag_offset(offset)
     }
 
-    /// Returns the byte offset of `subslice` within `self.data`.
+    /// Returns the byte offset of `subslice` within `self.raw.data()`.
     ///
-    /// `subslice` must be a subslice of `self.data`.
+    /// `subslice` must be a subslice of `self.raw.data()`.
     fn subslice_offset(self, subslice: &[u8]) -> usize {
-        let base = self.data.as_ptr_range();
+        let base = self.raw.data().as_ptr_range();
         let sub = subslice.as_ptr_range();
         debug_assert!(sub.start.addr() >= base.start.addr() && sub.end.addr() <= base.end.addr());
         sub.start.addr() - base.start.addr()

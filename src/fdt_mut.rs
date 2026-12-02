@@ -24,7 +24,7 @@ pub use property::FdtPropertyMut;
 use zerocopy::{FromBytes, IntoBytes, big_endian};
 
 use crate::error::{BufferError, FdtParseError};
-use crate::fdt::raw::{RawCursor, RawFdtEvent};
+use crate::fdt::raw::{RawCursor, RawFdt, RawFdtEvent};
 use crate::fdt::{
     FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_LAST_COMP_VERSION, FDT_MAGIC, FDT_NOP, FDT_TAGSIZE,
     FDT_VERSION, Fdt, FdtHeader, FdtOptions,
@@ -180,9 +180,11 @@ impl<B: FdtBuffer> FdtMut<B> {
     /// Returns a read-only view of this FDT.
     #[must_use]
     pub fn as_read_only(&self) -> Fdt<'_> {
-        Fdt {
-            data: self.data.data(),
-        }
+        Fdt::new_unchecked(self.data.data())
+    }
+
+    pub(crate) fn as_raw(&self) -> RawFdt<'_> {
+        RawFdt::new(self.data.data())
     }
 
     /// Sets the physical ID of the system's boot CPU in the FDT header.
@@ -435,7 +437,7 @@ impl<B: FdtBuffer> FdtMut<B> {
         while cursor.offset() < struct_end {
             let prev_end = cursor.offset();
             if cursor
-                .skip_nops_up_to(self.as_read_only(), struct_end - prev_end)
+                .skip_nops_up_to(self.as_raw(), struct_end - prev_end)
                 .expect("Fdt should be valid")
                 > 0
             {
@@ -446,9 +448,7 @@ impl<B: FdtBuffer> FdtMut<B> {
                 }
             }
 
-            let event = cursor
-                .next(self.as_read_only())
-                .expect("Fdt should be valid");
+            let event = cursor.next(self.as_raw()).expect("Fdt should be valid");
             if matches!(event, RawFdtEvent::End(_)) {
                 break;
             }

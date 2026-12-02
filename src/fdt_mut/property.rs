@@ -78,7 +78,7 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
             let mut after = RawCursor::new(self.raw.next_offset_u32());
             let available_nops = after
                 .skip_nops_up_to(
-                    self.data.as_read_only(),
+                    self.data.as_raw(),
                     usize::try_from(needed_bytes).unwrap_or(usize::MAX),
                 )
                 .expect("Fdt should be valid");
@@ -122,7 +122,7 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
     /// Panics if the underlying device tree data is invalid.
     #[must_use]
     pub fn as_read_only(&self) -> FdtProperty<'_> {
-        self.raw.to_property(self.data.as_read_only())
+        FdtProperty::from_raw(self.raw, self.data.as_raw())
     }
 
     /// Removes the property by overwriting its structure with `NOP` tags.
@@ -191,7 +191,7 @@ impl<'a, B: FdtBuffer> FdtPropMutIter<'a, B> {
     ///
     /// Panics if the underlying device tree data is invalid.
     pub fn next(&mut self) -> Option<FdtPropertyMut<'_, B>> {
-        let raw = self.state.next_property_mut(self.data.as_read_only())?;
+        let raw = self.state.next_property_mut(self.data.as_raw())?;
         Some(FdtPropertyMut::new(self.data, raw))
     }
 }
