@@ -13,6 +13,7 @@ updates:
     directories:
       - /
       - /benchmarks
+      - /fuzz
     schedule:
       interval: monthly
     cooldown:
