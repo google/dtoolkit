@@ -620,7 +620,7 @@ impl<'a> Fdt<'a> {
                     if !crate::validate::is_valid_property_name(name, options.strict_name_length) {
                         return Err(FdtParseError::new(
                             FdtErrorKind::InvalidPropertyName,
-                            prop.offset() + FDT_TAGSIZE,
+                            prop.offset() + offset_of!(FdtPropertyHeader, nameoff),
                         ));
                     }
                 }
@@ -1102,6 +1102,42 @@ mod tests {
                 FdtErrorKind::InvalidLength,
                 prop_tag_offset + size_of::<FdtPropertyHeader>(),
             )
+        );
+    }
+
+    #[test]
+    fn invalid_property_name_reports_nameoff_offset() {
+        #[rustfmt::skip]
+        let data: [u8; 88] = [
+            // Header (0..40)
+            0xd0, 0x0d, 0xfe, 0xed, // magic
+            0x00, 0x00, 0x00, 88,   // totalsize = 88
+            0x00, 0x00, 0x00, 56,   // off_dt_struct = 56
+            0x00, 0x00, 0x00, 84,   // off_dt_strings = 84
+            0x00, 0x00, 0x00, 40,   // off_mem_rsvmap = 40
+            0x00, 0x00, 0x00, 17,   // version = 17
+            0x00, 0x00, 0x00, 16,   // last_comp_version = 16
+            0x00, 0x00, 0x00, 0,    // boot_cpuid_phys = 0
+            0x00, 0x00, 0x00, 4,    // size_dt_strings = 4
+            0x00, 0x00, 0x00, 28,   // size_dt_struct = 28
+            // Memreserve (40..56)
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            // Structure block (56..84)
+            0x00, 0x00, 0x00, 0x01, // FDT_BEGIN_NODE (56..60)
+            0x00, 0x00, 0x00, 0x00, // "" (60..64)
+            0x00, 0x00, 0x00, 0x03, // FDT_PROP (64..68)
+            0x00, 0x00, 0x00, 0x00, // len = 0 (68..72)
+            0x00, 0x00, 0x00, 0x00, // nameoff = 0 (72..76)
+            0x00, 0x00, 0x00, 0x02, // FDT_END_NODE (76..80)
+            0x00, 0x00, 0x00, 0x09, // FDT_END (80..84)
+            // Strings block (84..88)
+            b'a', b'/', b'b', 0x00,
+        ];
+
+        assert_eq!(
+            Fdt::new(&data).unwrap_err(),
+            FdtParseError::new(FdtErrorKind::InvalidPropertyName, 72)
         );
     }
 
