@@ -12,7 +12,7 @@ use core::fmt::{Display, Formatter};
 use zerocopy::{FromBytes, big_endian};
 
 use crate::error::FdtMutError;
-use crate::fdt::property::InnerPropIter;
+use crate::fdt::raw::{CursorState, RawCursor, RawProperty};
 use crate::fdt::{FDT_TAGSIZE, Fdt, FdtProperty};
 use crate::fdt_mut::FdtMut;
 use crate::fdt_mut::buffer::FdtBuffer;
@@ -21,11 +21,14 @@ use crate::{Property, ToPropertyValue};
 /// A mutable property of a device tree node.
 #[derive(Debug)]
 pub struct FdtPropertyMut<'a, B: FdtBuffer> {
-    pub(crate) data: &'a mut FdtMut<B>,
-    pub(crate) nameoff: usize,
-    pub(crate) prop_offset: usize,
-    pub(crate) value_offset: usize,
-    pub(crate) len: usize,
+    data: &'a mut FdtMut<B>,
+    raw: RawProperty,
+}
+
+impl<'a, B: FdtBuffer> FdtPropertyMut<'a, B> {
+    pub(crate) const fn new(data: &'a mut FdtMut<B>, raw: RawProperty) -> Self {
+        Self { data, raw }
+    }
 }
 
 impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
@@ -64,68 +67,52 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
     /// ```
     pub fn set_value<T: ToPropertyValue>(&mut self, new_value: T) -> Result<(), FdtMutError> {
         let new_len = new_value.property_value_len();
-        let old_padded = Fdt::align_tag_offset(self.len);
+        let value_offset = self.raw.value_offset();
+        let old_padded = Fdt::align_tag_offset(self.raw.len() as usize);
         let new_padded_u64 = (new_len as u64)
             .checked_next_multiple_of(FDT_TAGSIZE as u64)
             .unwrap_or(u64::MAX);
 
         if new_padded_u64 > old_padded as u64 {
             let needed_bytes = new_padded_u64 - old_padded as u64;
-            let available_nops = self.count_available_nops(
-                self.value_offset + old_padded,
-                usize::try_from(needed_bytes).unwrap_or(usize::MAX),
-            );
+            let mut after = RawCursor::new(self.raw.next_offset_u32());
+            let available_nops = after
+                .skip_nops_up_to(
+                    self.data.as_read_only(),
+                    usize::try_from(needed_bytes).unwrap_or(usize::MAX),
+                )
+                .expect("Fdt should be valid");
 
             if (available_nops as u64) < needed_bytes {
                 let shift_amount = needed_bytes - available_nops as u64;
-                let shift_start = self.value_offset + old_padded + available_nops;
 
                 self.data
-                    .shift_dt_struct(shift_start, shift_amount)
+                    .shift_dt_struct(after.offset(), shift_amount)
                     .map_err(FdtMutError::Resize)?;
             }
         }
         let new_padded = Fdt::align_tag_offset(new_len);
+        let new_len_u32 = u32::try_from(new_len).expect("length should fit in u32");
 
         // Update the length in the FDT property header
         let (len_bytes, _) = <big_endian::U32>::mut_from_prefix(
-            &mut self.data.data_mut()[self.prop_offset + FDT_TAGSIZE..],
+            &mut self.data.data_mut()[self.raw.offset() + FDT_TAGSIZE..],
         )
         .expect("Fdt should be valid");
-        len_bytes.set(new_len.try_into().expect("length should fit in u32"));
+        len_bytes.set(new_len_u32);
 
-        self.data.write_property_value_with_padding(
-            &new_value,
-            new_len,
-            new_padded,
-            self.value_offset,
-        );
+        self.data
+            .write_property_value_with_padding(&new_value, new_len, new_padded, value_offset);
 
         if new_padded < old_padded {
-            self.data.replace_with_nops(
-                self.value_offset + new_padded,
-                self.value_offset + old_padded,
-            );
+            self.data
+                .replace_with_nops(value_offset + new_padded, value_offset + old_padded);
         }
 
-        self.len = new_len;
+        debug_assert!(value_offset + new_len <= self.data.as_read_only().data().len());
+        self.raw.set_len(new_len_u32);
 
         Ok(())
-    }
-
-    fn count_available_nops(&self, start_offset: usize, max_needed: usize) -> usize {
-        let mut offset = start_offset;
-        let mut count = 0;
-        let fdt = self.data.as_read_only();
-        while count < max_needed {
-            if let Ok(crate::fdt::FdtToken::Nop) = fdt.read_token(offset) {
-                count += FDT_TAGSIZE;
-                offset += FDT_TAGSIZE;
-            } else {
-                break;
-            }
-        }
-        count
     }
 
     /// Returns a read only view of this property.
@@ -135,13 +122,7 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
     /// Panics if the underlying device tree data is invalid.
     #[must_use]
     pub fn as_read_only(&self) -> FdtProperty<'_> {
-        let fdt = self.data.as_read_only();
-        let name = fdt.string(self.nameoff).expect("Fdt should be valid");
-        let value = fdt
-            .data
-            .get(self.value_offset..self.value_offset + self.len)
-            .expect("Fdt should be valid");
-        FdtProperty { name, value }
+        self.raw.to_property(self.data.as_read_only())
     }
 
     /// Removes the property by overwriting its structure with `NOP` tags.
@@ -164,10 +145,8 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
     /// assert!(node.property("prop").is_none());
     /// ```
     pub fn remove(self) {
-        let start = self.prop_offset;
-        let end = Fdt::align_tag_offset(self.value_offset + self.len);
-
-        self.data.replace_with_nops(start, end);
+        self.data
+            .replace_with_nops(self.raw.offset(), self.raw.next_offset());
     }
 }
 
@@ -194,25 +173,25 @@ impl<'a, B: FdtBuffer> Property<'a> for &'a FdtPropertyMut<'_, B> {
 /// A mutable iterator over the properties of a device tree node.
 #[derive(Debug)]
 pub struct FdtPropMutIter<'a, B: FdtBuffer> {
-    pub(crate) data: &'a mut FdtMut<B>,
-    pub(crate) inner: InnerPropIter,
+    data: &'a mut FdtMut<B>,
+    state: CursorState,
 }
 
-impl<B: FdtBuffer> FdtPropMutIter<'_, B> {
+impl<'a, B: FdtBuffer> FdtPropMutIter<'a, B> {
+    pub(super) fn new(data: &'a mut FdtMut<B>, node_offset: usize) -> Self {
+        Self {
+            data,
+            state: CursorState::start(node_offset),
+        }
+    }
+
     /// Returns the next mutable property.
     ///
     /// # Panics
     ///
     /// Panics if the underlying device tree data is invalid.
     pub fn next(&mut self) -> Option<FdtPropertyMut<'_, B>> {
-        let fdt = self.data.as_read_only();
-        let parsed = self.inner.next(fdt)?;
-        Some(FdtPropertyMut {
-            prop_offset: parsed.prop_offset,
-            value_offset: parsed.value_offset,
-            len: parsed.len,
-            nameoff: parsed.nameoff,
-            data: self.data,
-        })
+        let raw = self.state.next_property(self.data.as_read_only())?;
+        Some(FdtPropertyMut::new(self.data, raw))
     }
 }

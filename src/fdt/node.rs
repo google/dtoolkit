@@ -13,7 +13,7 @@ use core::fmt::{self, Display, Formatter};
 use super::{FDT_TAGSIZE, Fdt, FdtToken};
 use crate::Node;
 use crate::fdt::event::FdtEventIter;
-use crate::fdt::property::{FdtPropIter, FdtProperty, InnerPropIter};
+use crate::fdt::property::{FdtPropIter, FdtProperty};
 use crate::fdt::raw::RawCursor;
 use crate::standard::{AddressSpaceProperties, NodeStandard};
 use crate::util::write_indent;
@@ -48,10 +48,7 @@ impl<'a> Node<'a> for FdtNode<'a> {
     }
 
     fn properties(self) -> FdtPropIter<'a> {
-        FdtPropIter {
-            fdt: self.fdt,
-            inner: InnerPropIter::new(self.offset),
-        }
+        FdtPropIter::new(self.fdt, self.offset)
     }
 
     fn children(self) -> private::FdtChildIter<'a> {

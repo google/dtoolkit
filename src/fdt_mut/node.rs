@@ -14,7 +14,8 @@ use zerocopy::IntoBytes;
 use crate::error::FdtMutError;
 use crate::fdt::node::InnerChildIter;
 use crate::fdt::node::private::FdtChildIter;
-use crate::fdt::property::{FdtPropIter, InnerPropIter};
+use crate::fdt::property::FdtPropIter;
+use crate::fdt::raw::{RawCursor, RawProperty};
 use crate::fdt::{
     FDT_BEGIN_NODE, FDT_END_NODE, FDT_TAGSIZE, Fdt, FdtNode, FdtProperty, FdtPropertyHeader,
 };
@@ -23,7 +24,7 @@ use crate::fdt_mut::property::FdtPropMutIter;
 use crate::fdt_mut::{FdtMut, FdtPropertyMut};
 use crate::standard::{AddressSpaceProperties, NodeStandard};
 use crate::util::impl_read_only_node_methods;
-use crate::{Node, Property, ToPropertyValue, Tree};
+use crate::{Node, ToPropertyValue, Tree};
 
 /// A mutable device tree node.
 #[derive(Debug)]
@@ -33,22 +34,37 @@ pub struct FdtNodeMut<'a, B: FdtBuffer> {
     pub(crate) parent_address_space: AddressSpaceProperties,
 }
 
+#[derive(Debug)]
+enum PropSearch {
+    Found(RawProperty),
+    End(RawCursor),
+}
+
 impl<B: FdtBuffer> FdtNodeMut<'_, B> {
-    /// Returns a mutable property by its name.
-    pub fn property_mut(&mut self, name: &str) -> Option<FdtPropertyMut<'_, B>> {
-        let mut props = self.properties_mut();
-        while let Some(prop) = props.next() {
-            if prop.name() == name {
-                return Some(FdtPropertyMut {
-                    prop_offset: prop.prop_offset,
-                    value_offset: prop.value_offset,
-                    len: prop.len,
-                    nameoff: prop.nameoff,
-                    data: self.data,
-                });
+    /// Finds property `name`, or returns the cursor at the end of the property
+    /// section.
+    fn find_raw_property(&self, name: &str) -> PropSearch {
+        let fdt = self.data.as_read_only();
+        let mut cursor = RawCursor::node_body(fdt, self.offset).expect("Fdt should be valid");
+        while let Some(prop) = cursor.next_property(fdt).expect("Fdt should be valid") {
+            if prop.name(fdt) == name {
+                return PropSearch::Found(prop);
             }
         }
-        None
+        PropSearch::End(cursor)
+    }
+
+    /// Returns a mutable property by its name.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the FDT is not valid.
+    pub fn property_mut(&mut self, name: &str) -> Option<FdtPropertyMut<'_, B>> {
+        match self.find_raw_property(name) {
+            PropSearch::Found(raw) => Some(FdtPropertyMut::new(self.data, raw)),
+            PropSearch::End(_) => None,
+        }
     }
 
     /// Returns a mutable child node by its name.
@@ -105,14 +121,10 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         if !crate::validate::is_valid_property_name(name, false) {
             return Err(FdtMutError::InvalidPropertyName);
         }
-        if self.property(name).is_some() {
+        let PropSearch::End(cursor) = self.find_raw_property(name) else {
             return Err(FdtMutError::DuplicateProperty);
-        }
-        let fdt = self.as_read_only().fdt;
-        let mut offset = self.offset + FDT_TAGSIZE;
-        let name_end = fdt.find_string_end(offset).expect("valid node name");
-        offset = Fdt::align_tag_offset(name_end);
-        let insert_offset = fdt.skip_props(offset).expect("Fdt should be valid");
+        };
+        let insert_offset = cursor.offset();
 
         let val_len = value.property_value_len();
         let padded_val_len_u64 = (val_len as u64)
@@ -126,23 +138,27 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
             .insert_dt_struct_and_string(insert_offset, required_space, name)?;
         let padded_val_len = Fdt::align_tag_offset(val_len);
 
+        let val_len_u32 = u32::try_from(val_len).expect("len fits in u32");
+        let raw = RawProperty::new(
+            self.data.as_read_only(),
+            cursor.offset_u32(),
+            nameoff,
+            val_len_u32,
+        )
+        .expect("buffer was resized to fit property");
         let data = self.data.data_mut();
-        let header =
-            FdtPropertyHeader::new(u32::try_from(val_len).expect("len fits in u32"), nameoff);
+        let header = FdtPropertyHeader::new(val_len_u32, nameoff);
         data[insert_offset..insert_offset + size_of::<FdtPropertyHeader>()]
             .copy_from_slice(header.as_bytes());
 
-        let val_offset = insert_offset + size_of::<FdtPropertyHeader>();
-        self.data
-            .write_property_value_with_padding(&value, val_len, padded_val_len, val_offset);
+        self.data.write_property_value_with_padding(
+            &value,
+            val_len,
+            padded_val_len,
+            raw.value_offset(),
+        );
 
-        Ok(FdtPropertyMut {
-            prop_offset: insert_offset,
-            value_offset: val_offset,
-            len: val_len,
-            nameoff: nameoff as usize,
-            data: self.data,
-        })
+        Ok(FdtPropertyMut::new(self.data, raw))
     }
 
     /// Removes a property from this node by its name.
@@ -335,10 +351,7 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
 
     /// Returns a mutable iterator over the properties of this node.
     pub fn properties_mut(&mut self) -> FdtPropMutIter<'_, B> {
-        FdtPropMutIter {
-            inner: InnerPropIter::new(self.offset),
-            data: self.data,
-        }
+        FdtPropMutIter::new(self.data, self.offset)
     }
 
     /// Returns a mutable iterator over the children of this node.

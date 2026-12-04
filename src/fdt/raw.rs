@@ -30,6 +30,10 @@ pub(crate) struct RawCursor {
 }
 
 impl RawCursor {
+    pub(crate) const fn new(offset: u32) -> Self {
+        Self { offset }
+    }
+
     /// Creates a cursor at `offset`.
     ///
     /// # Panics
@@ -41,8 +45,20 @@ impl RawCursor {
         }
     }
 
+    /// Constructs a cursor inside the node body at `node_offset` (after the
+    /// `FDT_BEGIN_NODE` tag and the node name).
+    pub(crate) fn node_body(fdt: Fdt<'_>, node_offset: usize) -> Result<Self, FdtParseError> {
+        let mut cursor = Self::from_usize(node_offset);
+        cursor.enter_node(fdt)?;
+        Ok(cursor)
+    }
+
     pub(crate) const fn offset(self) -> usize {
         self.offset as usize
+    }
+
+    pub(crate) const fn offset_u32(self) -> u32 {
+        self.offset
     }
 
     fn set_offset(&mut self, offset: usize) -> Result<(), FdtParseError> {
@@ -50,8 +66,24 @@ impl RawCursor {
         Ok(())
     }
 
+    /// Skips up to `max_bytes` of consecutive NOPs and returns bytes skipped.
+    pub(crate) fn skip_nops_up_to(
+        &mut self,
+        fdt: Fdt<'_>,
+        max_bytes: usize,
+    ) -> Result<usize, FdtParseError> {
+        let mut offset = self.offset as usize;
+        let mut count = 0usize;
+        while max_bytes - count >= FDT_TAGSIZE && fdt.read_token(offset)? == FdtToken::Nop {
+            offset += FDT_TAGSIZE;
+            count += FDT_TAGSIZE;
+        }
+        self.set_offset(offset)?;
+        Ok(count)
+    }
+
     /// Peeks the next non-NOP token without advancing.
-    fn peek(mut self, fdt: Fdt<'_>) -> Result<RawFdtEvent, FdtParseError> {
+    pub(crate) fn peek(mut self, fdt: Fdt<'_>) -> Result<RawFdtEvent, FdtParseError> {
         let token = self.skip_nops_and_read_token(fdt)?;
         self.decode_token(fdt, token)
     }
@@ -114,12 +146,49 @@ impl RawCursor {
         Ok(event)
     }
 
+    /// Advances past a previously yielded item during mutable iteration.
+    ///
+    /// If removal replaced it with NOPs, skipping them suffices; otherwise
+    /// calls `skip_present` to advance past the still-present item.
+    fn skip_yielded(
+        &mut self,
+        fdt: Fdt<'_>,
+        skip_present: impl FnOnce(&mut Self) -> Result<(), FdtParseError>,
+    ) -> Result<(), FdtParseError> {
+        if self.skip_nops_up_to(fdt, usize::MAX)? == 0 {
+            skip_present(self)?;
+        }
+        Ok(())
+    }
+
     /// Consumes an `FDT_BEGIN_NODE` and stops at its body.
     pub(crate) fn enter_node(&mut self, fdt: Fdt<'_>) -> Result<RawBeginNode, FdtParseError> {
         match self.next(fdt)? {
             RawFdtEvent::BeginNode(node) => Ok(node),
             other => Err(other.bad_token_error()),
         }
+    }
+
+    /// Peeks the next `RawProperty`.
+    fn peek_property(&mut self, fdt: Fdt<'_>) -> Result<Option<RawProperty>, FdtParseError> {
+        if self.skip_nops_and_read_token(fdt)? == FdtToken::Prop {
+            Ok(Some(self.read_property(fdt)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Reads the next `RawProperty` and advances past it, or stops at the first
+    /// non-NOP token if property is not present.
+    pub(crate) fn next_property(
+        &mut self,
+        fdt: Fdt<'_>,
+    ) -> Result<Option<RawProperty>, FdtParseError> {
+        let prop = self.peek_property(fdt)?;
+        if let Some(prop) = prop {
+            self.set_offset(prop.next_offset())?;
+        }
+        Ok(prop)
     }
 }
 
@@ -240,6 +309,15 @@ impl RawProperty {
         self.nameoff
     }
 
+    pub(crate) const fn len(self) -> u32 {
+        self.len
+    }
+
+    /// Updates `len` after an in-place resize.
+    pub(crate) fn set_len(&mut self, new_len: u32) {
+        self.len = new_len;
+    }
+
     pub(crate) const fn value_offset(self) -> usize {
         self.offset as usize + size_of::<FdtPropertyHeader>()
     }
@@ -263,6 +341,47 @@ impl RawProperty {
 
     pub(crate) fn next_offset(self) -> usize {
         Fdt::align_tag_offset(self.value_offset() + self.len as usize)
+    }
+
+    pub(crate) fn next_offset_u32(self) -> u32 {
+        u32::try_from(self.next_offset()).expect("Fdt should be valid")
+    }
+}
+
+/// Shared state machine for property and child iterators.
+///
+/// Leaves the cursor at the yielded item instead of past it, so resizing or
+/// removing (overwriting with NOPs) the item works between steps.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CursorState {
+    Start(u32),
+    Active(RawCursor),
+    Done,
+}
+
+impl CursorState {
+    pub(crate) fn start(offset: usize) -> Self {
+        Self::Start(u32::try_from(offset).expect("Fdt should be valid"))
+    }
+
+    pub(crate) fn next_property(&mut self, fdt: Fdt<'_>) -> Option<RawProperty> {
+        let mut cursor = match core::mem::replace(self, Self::Done) {
+            Self::Start(off) => {
+                RawCursor::node_body(fdt, off as usize).expect("Fdt should be valid")
+            }
+            Self::Active(mut c) => {
+                c.skip_yielded(fdt, |c| {
+                    assert!(c.next_property(fdt)?.is_some(), "Fdt should be valid");
+                    Ok(())
+                })
+                .expect("Fdt should be valid");
+                c
+            }
+            Self::Done => return None,
+        };
+        let prop = cursor.peek_property(fdt).expect("Fdt should be valid")?;
+        *self = Self::Active(cursor);
+        Some(prop)
     }
 }
 
