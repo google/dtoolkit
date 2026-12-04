@@ -8,45 +8,103 @@
 
 //! A library for parsing and manipulating Flattened Device Tree (FDT) blobs.
 //!
-//! This library provides a comprehensive API for working with FDTs, including:
+//! This library provides:
 //!
-//! - An in-place API for parsing, traversing, and modifying FDTs without memory
-//!   allocation.
-//! - An intermediate representation API for creating and modifying FDTs using
-//!   computationally efficient data structures.
-//! - Support for applying device tree overlays.
+//! - Parsing, editing, and creating DTBs in place without memory allocation.
+//! - Full up-front validation with configurable limits for untrusted inputs.
+//! - Typed helpers for standard device tree nodes and properties.
+//! - An optional in-memory tree representation for heavier edits and DTB
+//!   serialization.
+//! - Inspecting and applying device tree overlays.
 //! - Outputting device trees in DTS source format.
+//! - Support for 32-bit and 64-bit targets.
+//! - `#![deny(unsafe_code)]` across the crate, with documented `unsafe` only in
+//!   the raw pointer constructors.
 //!
-//! The library is written purely in Rust and is `#![no_std]` compatible. If
-//! you don't need the Device Tree manipulation functionality, the library is
-//! also no-`alloc`-compatible.
+//! The library is written purely in Rust and is `#![no_std]` compatible. Both
+//! read-only parsing ([`Fdt`](fdt::Fdt)) and in-place editing
+//! ([`FdtMut`](fdt_mut::FdtMut)) work without `alloc`; only the `alloc`,
+//! `write`, and `overlay` features require an allocator (see
+//! [Cargo Features](#cargo-features)).
 //!
 //! ## In-place API
 //!
 //! The in-place API is centered around the [`Fdt`](fdt::Fdt) struct for
 //! read-only operations, and the [`FdtMut`](fdt_mut::FdtMut) struct for mutable
-//! operations. Both provide a safe, zero-copy view of an FDT blob. You can use
-//! this API to traverse the device tree, inspect nodes and properties, and read
-//! or write property values in-place.
+//! operations over any [`FdtBuffer`](fdt_mut::FdtBuffer). Both provide a safe,
+//! zero-copy view of an FDT blob. You can use this API to traverse the device
+//! tree, inspect nodes and properties, create new blobs, and edit nodes or
+//! properties in-place. Removals overwrite tokens with `FDT_NOP` tags, which
+//! can be reclaimed with [`FdtMut::compact`](fdt_mut::FdtMut::compact).
+//!
+//! [`Fdt`](fdt::Fdt) and [`DeviceTree`](model::DeviceTree) both implement the
+//! [`Tree`], [`Node`], and [`Property`] traits. You can call
+//! [`FdtMut::as_read_only`](fdt_mut::FdtMut::as_read_only) or
+//! [`FdtNodeMut::as_read_only`](fdt_mut::FdtNodeMut::as_read_only) for a
+//! read-only view.
 //!
 //! Note that because these structs operate directly on the serialized format,
-//! certain operations such as node or property lookups run in linear time. If
-//! you need to perform these operations often, and you can spare extra memory,
-//! it might be beneficial to convert from [`Fdt`](fdt::Fdt) to
+//! certain operations such as node or property lookups run in linear time (use
+//! [`Fdt::events`](fdt::Fdt::events) for a single-pass traversal). If you need
+//! to perform lookups often, and you can spare extra memory, it might be
+//! beneficial to convert from [`Fdt`](fdt::Fdt) to
 //! [`DeviceTree`](model::DeviceTree) first.
 //!
 //! ## Intermediate Representation API
 //!
 //! The intermediate representation API is centered around the
-//! [`DeviceTree`](model::DeviceTree) struct, which provides a mutable
-//! representation of a device tree built upon computationally efficient data
-//! structures. You can use this API to create new device trees from scratch,
-//! modify existing ones, and serialize them back to an FDT blob.
+//! [`DeviceTree`](model::DeviceTree) struct (available with the `write`
+//! feature), which provides a mutable representation of a device tree built
+//! upon order-preserving hash maps. You can use this API to create new device
+//! trees from scratch, modify existing ones, and serialize them back to an FDT
+//! blob.
 //!
-//! Internally it is built upon hash maps, meaning that most lookup and
-//! modification operations run in constant time.
+//! ## Cargo Features
+//!
+//! | Feature | Requires `alloc` | Description |
+//! | --- | --- | --- |
+//! | `default` | No | Empty by default (`#![no_std]`, no `alloc`). |
+//! | `alloc` | Yes | Owned [`FromPropertyValue`] / [`ToPropertyValue`] conversions ([`String`](alloc::string::String), [`CString`](alloc::ffi::CString), [`Vec`](alloc::vec::Vec)) and [`FdtBuffer`](fdt_mut::FdtBuffer) for [`Vec<u8>`](alloc::vec::Vec). |
+//! | `arrayvec07` | No | [`FdtBuffer`](fdt_mut::FdtBuffer) for [`arrayvec::ArrayVec<u8, N>`](arrayvec::ArrayVec). |
+//! | `heapless09` | No | [`FdtBuffer`](fdt_mut::FdtBuffer) for [`heapless::Vec<u8, N>`](heapless::Vec). |
+//! | `write` | Yes | In-memory [`DeviceTree`](model::DeviceTree) model ([`model`]). |
+//! | `overlay` | Yes | Overlay inspection ([`overlay`]), and overlay application ([`OverlayApplier`](model::overlay::OverlayApplier)) when combined with `write`. |
 //!
 //! # Examples
+//!
+//! ## Read-only parsing and typed helpers
+//!
+//! ```
+//! use dtoolkit::fdt::{Fdt, FdtOptions};
+//! use dtoolkit::standard::{NodeStandard, TreeStandard};
+//! use dtoolkit::{Node, Property, Tree};
+//!
+//! # let dtb = include_bytes!("../tests/dtb/test_standard.dtb");
+//! let options = FdtOptions::new().max_size(1024 * 1024).max_depth(32);
+//! let fdt = Fdt::with_options(dtb, options)?;
+//!
+//! // Raw tree traversal and property access.
+//! let root_children: Vec<_> = fdt.root().children().map(Node::name).collect();
+//! assert_eq!(root_children, ["chosen", "cpus"]);
+//!
+//! let cpu0 = fdt.find_node("/cpus/cpu@0").unwrap();
+//! let release_addr = cpu0
+//!     .property("cpu-release-addr")
+//!     .unwrap()
+//!     .value_as::<u64>()?;
+//! assert_eq!(release_addr, 0x1234_5678_9abc_def0);
+//!
+//! // Typed helpers from the `standard` module.
+//! let bootargs = fdt.chosen().unwrap().bootargs()?;
+//! assert_eq!(bootargs, Some("console=ttyS0 root=/dev/ram0"));
+//!
+//! let cpus = fdt.cpus()?;
+//! let first_cpu = cpus.cpus().next().unwrap();
+//! assert!(first_cpu.is_compatible("arm,cortex-a9"));
+//! let cpu_id = first_cpu.ids()?.next().unwrap().to_int::<u32>()?;
+//! assert_eq!(cpu_id, 0);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 //!
 //! ## General usage with the Intermediate Representation API
 //!
@@ -59,9 +117,8 @@
 //! let mut tree = DeviceTree::new();
 //!
 //! // Add a child node to the root.
-//! let child = DeviceTreeNode::builder("child")
-//!     .unwrap()
-//!     .property(DeviceTreeProperty::new("my-property", "hello").unwrap())
+//! let child = DeviceTreeNode::builder("child")?
+//!     .property(DeviceTreeProperty::new("my-property", "hello")?)
 //!     .build();
 //! tree.root.add_child(child);
 //!
@@ -69,32 +126,43 @@
 //! let dtb = tree.to_dtb();
 //!
 //! // Parse the DTB with the read-only API.
-//! let fdt = Fdt::new(&dtb).unwrap();
+//! let fdt = Fdt::new(&dtb)?;
 //!
 //! // Find the child node and read its property.
 //! let child_node = fdt.find_node("/child").unwrap();
 //! let prop = child_node.property("my-property").unwrap();
-//! let val = prop.value_as::<&str>().unwrap();
+//! let val = prop.value_as::<&str>()?;
 //! assert_eq!(val, "hello");
 //!
 //! // Display the DTS
-//! println!("{}", fdt);
+//! println!("{fdt}");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! ## In-place editing API
 //!
 //! ```
+//! use dtoolkit::Property;
 //! use dtoolkit::fdt_mut::FdtMut;
-//! use dtoolkit::{Node, Property};
 //!
 //! # let dtb = *include_bytes!("../tests/dtb/test_props.dtb");
-//! let mut fdt = FdtMut::new(dtb).unwrap();
+//! let mut fdt = FdtMut::new(dtb)?;
 //!
 //! let mut node = fdt.find_node_mut("/test-props").unwrap();
 //! node.property_mut("str-prop")
 //!     .unwrap()
-//!     .set_value(b"hello rust\0");
-//! let is_removed = node.remove_property("u32-prop");
+//!     .set_value("hello rust")?;
+//! assert_eq!(
+//!     node.property("str-prop").unwrap().value_as::<&str>()?,
+//!     "hello rust"
+//! );
+//! assert!(node.remove_property("u32-prop"));
+//!
+//! // Reclaim `FDT_NOP` space left by the removal.
+//! let size_before = fdt.as_read_only().data().len();
+//! fdt.compact();
+//! assert!(fdt.as_read_only().data().len() < size_before);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! ## Applying Device Tree Overlays
@@ -103,14 +171,23 @@
 //! use dtoolkit::fdt::Fdt;
 //! use dtoolkit::model::DeviceTree;
 //! use dtoolkit::model::overlay::OverlayApplier;
+//! use dtoolkit::standard::{NodeStandard, Status};
+//! use dtoolkit::{Node, Property};
 //!
 //! # let base_dtb = include_bytes!("../tests/dtb/overlay_target_path_base.dtb");
 //! # let overlay_dtb = include_bytes!("../tests/dtb/overlay_target_path_overlay.dtb");
-//! let mut base = DeviceTree::from_fdt(&Fdt::new(base_dtb).unwrap());
-//! let overlay = Fdt::new(overlay_dtb).unwrap();
+//! let mut base = DeviceTree::from_fdt(&Fdt::new(base_dtb)?);
+//! let overlay = Fdt::new(overlay_dtb)?;
 //!
 //! let mut applier = OverlayApplier::new(&mut base);
-//! applier.apply_overlay(&overlay).unwrap();
+//! applier.apply_overlay(&overlay)?;
+//!
+//! let soc = base.find_node("/soc").unwrap();
+//! assert_eq!(soc.status()?, Status::Okay);
+//! assert_eq!(soc.property("new-prop").unwrap().value_as::<&str>()?, "foo");
+//! let merged_dtb = base.to_dtb();
+//! Fdt::new(&merged_dtb)?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 #![cfg_attr(not(test), no_std)]
@@ -402,3 +479,8 @@ impl Display for Cells<'_> {
         Ok(())
     }
 }
+
+// test the Rust code in README.md
+#[cfg(all(doctest, feature = "write", feature = "overlay"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
