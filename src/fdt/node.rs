@@ -10,10 +10,11 @@
 
 use core::fmt::{self, Display, Formatter};
 
-use super::{FDT_TAGSIZE, Fdt, FdtToken, NameValidation};
+use super::{FDT_TAGSIZE, Fdt, FdtToken};
 use crate::Node;
 use crate::fdt::event::FdtEventIter;
 use crate::fdt::property::{FdtPropIter, FdtProperty, InnerPropIter};
+use crate::fdt::raw::RawCursor;
 use crate::standard::{AddressSpaceProperties, NodeStandard};
 use crate::util::write_indent;
 
@@ -40,10 +41,10 @@ impl<'a> Node<'a> for FdtNode<'a> {
     /// [`Fdt::new_unchecked`] or [`Fdt::from_raw_unchecked`] and the FDT is not
     /// valid.
     fn name(self) -> &'a str {
-        let name_offset = self.offset + FDT_TAGSIZE;
-        self.fdt
-            .string_at_offset(name_offset, None)
+        RawCursor::from_usize(self.offset)
+            .enter_node(self.fdt)
             .expect("Fdt should be valid")
+            .name(self.fdt)
     }
 
     fn properties(self) -> FdtPropIter<'a> {
@@ -242,7 +243,7 @@ impl InnerChildIter {
                 FdtToken::BeginNode => return Some(*offset),
                 FdtToken::Prop => {
                     *offset = fdt
-                        .next_property_offset(*offset, NameValidation::Skip)
+                        .next_property_offset(*offset)
                         .expect("Fdt should be valid");
                 }
                 FdtToken::EndNode | FdtToken::End => return None,
