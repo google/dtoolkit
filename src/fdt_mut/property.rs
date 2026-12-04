@@ -178,10 +178,10 @@ pub struct FdtPropMutIter<'a, B: FdtBuffer> {
 }
 
 impl<'a, B: FdtBuffer> FdtPropMutIter<'a, B> {
-    pub(super) fn new(data: &'a mut FdtMut<B>, node_offset: usize) -> Self {
+    pub(super) const fn new(data: &'a mut FdtMut<B>, node_offset: u32) -> Self {
         Self {
             data,
-            state: CursorState::start(node_offset),
+            state: CursorState::Start(node_offset),
         }
     }
 
