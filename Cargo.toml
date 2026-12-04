@@ -4,11 +4,11 @@ version = "0.5.0"
 edition = "2024"
 license = "Apache-2.0 OR MIT"
 rust-version = "1.88"
-description = "A library for parsing and manipulating Flattened Device Tree (FDT) blobs."
+description = "A no_std library for parsing, editing, and applying overlays to Flattened Device Tree (FDT/DTB) blobs."
 repository = "https://github.com/google/dtoolkit"
 authors = ["Mateusz Maćkowski <mmac@google.com>"]
 categories = ["embedded", "encoding", "no-std::no-alloc", "parsing"]
-keywords = ["device-tree", "fdt", "dtb", "dts", "parser"]
+keywords = ["devicetree", "device-tree", "fdt", "dtb", "overlay"]
 readme = "README.md"
 
 [package.metadata.docs.rs]
