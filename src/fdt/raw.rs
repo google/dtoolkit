@@ -145,8 +145,10 @@ impl RawCursor {
 
     /// Advances past a previously yielded item during mutable iteration.
     ///
-    /// If removal replaced it with NOPs, skipping them suffices; otherwise
-    /// calls `skip_present` to advance past the still-present item.
+    /// Relies on mutations never shifting bytes at or before `self.offset`, and
+    /// removals overwriting the tag with at least one `FDT_NOP` (so skipping
+    /// any NOPs suffices when removed; otherwise `skip_present` advances past
+    /// the still-present item).
     fn skip_yielded(
         &mut self,
         fdt: Fdt<'_>,
