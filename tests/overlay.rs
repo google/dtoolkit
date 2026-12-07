@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-#![cfg(feature = "write")]
+#![cfg(all(feature = "write", feature = "overlay"))]
 
 use dtoolkit::fdt::Fdt;
 use dtoolkit::model::overlay::OverlayApplier;

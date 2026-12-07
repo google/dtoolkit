@@ -492,11 +492,15 @@ fn compact_slice_noop() {
     assert_eq!(size_after, size_before);
 }
 
+const TEST_BUF_LEN: usize = 2048;
+
 #[test]
 fn iter_invalidation() {
     let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut data = [0u8; TEST_BUF_LEN];
+    data[..dtb.len()].copy_from_slice(dtb);
 
-    let mut fdt = FdtMut::new(dtb.to_vec()).unwrap();
+    let mut fdt = FdtMut::new(data.as_mut_slice()).unwrap();
     let mut node = fdt.find_node_mut("/test-props").unwrap();
 
     let mut props = node.properties_mut();
@@ -686,8 +690,8 @@ fn add_property_with_unreferenced_bytes_in_strings_block() {
 
 #[test]
 fn property_mut_methods() {
-    let dtb = include_bytes!("dtb/test_props.dtb");
-    let mut fdt = FdtMut::new(dtb.to_vec()).unwrap();
+    let mut data = *include_bytes!("dtb/test_props.dtb");
+    let mut fdt = FdtMut::new(data.as_mut_slice()).unwrap();
     let mut node = fdt.find_node_mut("/test-props").unwrap();
     let mut props = node.properties_mut();
     let prop = props.next().unwrap();

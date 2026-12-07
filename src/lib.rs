@@ -109,6 +109,8 @@
 //! ## General usage with the Intermediate Representation API
 //!
 //! ```
+//! # #[cfg(feature = "write")]
+//! # {
 //! use dtoolkit::fdt::Fdt;
 //! use dtoolkit::model::{DeviceTree, DeviceTreeNode, DeviceTreeProperty};
 //! use dtoolkit::{Node, Property, Tree};
@@ -136,6 +138,7 @@
 //!
 //! // Display the DTS
 //! println!("{fdt}");
+//! # }
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -168,6 +171,8 @@
 //! ## Applying Device Tree Overlays
 //!
 //! ```
+//! # #[cfg(all(feature = "write", feature = "overlay"))]
+//! # {
 //! use dtoolkit::fdt::Fdt;
 //! use dtoolkit::model::DeviceTree;
 //! use dtoolkit::model::overlay::OverlayApplier;
@@ -187,6 +192,7 @@
 //! assert_eq!(soc.property("new-prop").unwrap().value_as::<&str>()?, "foo");
 //! let merged_dtb = base.to_dtb();
 //! Fdt::new(&merged_dtb)?;
+//! # }
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
