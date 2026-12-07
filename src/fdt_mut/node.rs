@@ -74,34 +74,56 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         Ok(self.find_raw_property(name))
     }
 
+    fn property_struct_space(val_len: usize) -> u64 {
+        let padded_val_len_u64 = (val_len as u64)
+            .checked_next_multiple_of(FDT_TAGSIZE as u64)
+            .unwrap_or(u64::MAX);
+        padded_val_len_u64.saturating_add(size_of::<FdtPropertyHeader>() as u64)
+    }
+
+    fn write_property_header_at(
+        &mut self,
+        offset: u32,
+        nameoff: u32,
+        val_len: usize,
+    ) -> (RawProperty, usize) {
+        let padded_val_len = Fdt::align_tag_offset(val_len);
+        let val_len_u32 = u32::try_from(val_len).expect("len fits in u32");
+        let raw = RawProperty::new(self.data.as_read_only(), offset, nameoff, val_len_u32)
+            .expect("buffer was resized to fit property");
+        let header = FdtPropertyHeader::new(val_len_u32, nameoff);
+        self.data.data_mut()[raw.offset()..raw.value_offset()].copy_from_slice(header.as_bytes());
+        (raw, padded_val_len)
+    }
+
+    fn write_property_at<T: ToPropertyValue + ?Sized>(
+        &mut self,
+        offset: u32,
+        nameoff: u32,
+        value: &T,
+        val_len: usize,
+    ) -> RawProperty {
+        let (raw, padded_val_len) = self.write_property_header_at(offset, nameoff, val_len);
+        self.data.write_property_value_with_padding(
+            value,
+            val_len,
+            padded_val_len,
+            raw.value_offset(),
+        );
+        raw
+    }
+
     fn insert_property_raw(
         &mut self,
         insert_offset: u32,
         name: &str,
         val_len: usize,
     ) -> Result<(RawProperty, usize), FdtMutError> {
-        let padded_val_len_u64 = (val_len as u64)
-            .checked_next_multiple_of(FDT_TAGSIZE as u64)
-            .unwrap_or(u64::MAX);
-        let required_space =
-            padded_val_len_u64.saturating_add(size_of::<FdtPropertyHeader>() as u64);
-
+        let required_space = Self::property_struct_space(val_len);
         let nameoff =
             self.data
                 .insert_dt_struct_and_string(insert_offset as usize, required_space, name)?;
-        let padded_val_len = Fdt::align_tag_offset(val_len);
-        let val_len_u32 = u32::try_from(val_len).expect("len fits in u32");
-        let raw = RawProperty::new(
-            self.data.as_read_only(),
-            insert_offset,
-            nameoff,
-            val_len_u32,
-        )
-        .expect("buffer was resized to fit property");
-        let data = self.data.data_mut();
-        let header = FdtPropertyHeader::new(val_len_u32, nameoff);
-        data[raw.offset()..raw.value_offset()].copy_from_slice(header.as_bytes());
-        Ok((raw, padded_val_len))
+        Ok(self.write_property_header_at(insert_offset, nameoff, val_len))
     }
 
     fn insert_property<T: ToPropertyValue>(
@@ -111,13 +133,11 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         value: &T,
     ) -> Result<FdtPropertyMut<'_, B>, FdtMutError> {
         let val_len = value.property_value_len();
-        let (raw, padded_val_len) = self.insert_property_raw(insert_offset, name, val_len)?;
-        self.data.write_property_value_with_padding(
-            value,
-            val_len,
-            padded_val_len,
-            raw.value_offset(),
-        );
+        let required_space = Self::property_struct_space(val_len);
+        let nameoff =
+            self.data
+                .insert_dt_struct_and_string(insert_offset as usize, required_space, name)?;
+        let raw = self.write_property_at(insert_offset, nameoff, value, val_len);
         Ok(FdtPropertyMut::new(self.data, raw))
     }
 
@@ -194,6 +214,107 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
             return Err(FdtMutError::DuplicateProperty);
         };
         self.insert_property(cursor.offset_u32(), name, &value)
+    }
+
+    /// Adds multiple properties to this node in a single buffer resize and
+    /// structure shift.
+    ///
+    /// Leaves the device tree unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] if any name is not a valid
+    /// device tree property name.
+    ///
+    /// Returns [`FdtMutError::DuplicateProperty`] if any name already exists on
+    /// this node or appears more than once in `properties`.
+    ///
+    /// Returns [`FdtMutError::Resize`] if resizing the buffer fails or if the
+    /// resulting FDT size exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt_mut::FdtMut;
+    /// use dtoolkit::{Node, Property};
+    ///
+    /// # let dtb = include_bytes!("../../tests/dtb/test_props.dtb");
+    /// # let mut buf = vec![0u8; dtb.len() + 128];
+    /// # buf[..dtb.len()].copy_from_slice(dtb);
+    /// let mut fdt = FdtMut::new(buf.as_mut_slice()).unwrap();
+    /// let mut node = fdt.find_node_mut("/test-props").unwrap();
+    /// node.add_properties(&[
+    ///     ("compatible", &"vendor,device"),
+    ///     ("reg", &[0x1000u32, 0x100]),
+    ///     ("phandle", &42u32),
+    ///     ("dma-coherent", b""),
+    /// ])
+    /// .unwrap();
+    /// assert_eq!(
+    ///     node.property("compatible")
+    ///         .unwrap()
+    ///         .value_as::<&str>()
+    ///         .unwrap(),
+    ///     "vendor,device"
+    /// );
+    /// assert_eq!(
+    ///     node.property("phandle").unwrap().value_as::<u32>().unwrap(),
+    ///     42
+    /// );
+    /// ```
+    pub fn add_properties(
+        &mut self,
+        properties: &[(&str, &dyn ToPropertyValue)],
+    ) -> Result<(), FdtMutError> {
+        if properties.is_empty() {
+            return Ok(());
+        }
+
+        let mut struct_growth = 0u64;
+        let mut extra_strings = 0u64;
+        let mut insert_offset = 0u32;
+        for (i, &(name, value)) in properties.iter().enumerate() {
+            let PropSearch::End(cursor) = self.validate_and_find_property(name)? else {
+                return Err(FdtMutError::DuplicateProperty);
+            };
+            if properties[..i].iter().any(|&(prev, _)| prev == name) {
+                return Err(FdtMutError::DuplicateProperty);
+            }
+            insert_offset = cursor.offset_u32();
+
+            struct_growth = struct_growth
+                .saturating_add(Self::property_struct_space(value.property_value_len()));
+            if self.data.find_existing_string(name).is_none() {
+                extra_strings = extra_strings
+                    .saturating_add(name.len() as u64)
+                    .saturating_add(1);
+            }
+        }
+
+        self.data.shift_dt_struct_and_reserve_strings(
+            insert_offset as usize,
+            struct_growth,
+            extra_strings,
+        )?;
+
+        let mut offset = insert_offset;
+        for &(name, value) in properties {
+            let nameoff = self
+                .data
+                .find_existing_string(name)
+                .unwrap_or_else(|| self.data.append_raw_string(name));
+            let val_len = value.property_value_len();
+            offset = self
+                .write_property_at(offset, nameoff, value, val_len)
+                .next_offset_u32();
+        }
+
+        Ok(())
     }
 
     /// Sets the value of property `name`, adding it if it does not already

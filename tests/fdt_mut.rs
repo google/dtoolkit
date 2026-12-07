@@ -1209,25 +1209,6 @@ fn add_property_out_of_space_leaves_blob_unchanged() {
 
 #[test]
 fn add_property_resizes_once() {
-    struct CountingBuffer<B> {
-        inner: B,
-        resize_calls: usize,
-    }
-    impl<B: FdtBuffer> FdtBuffer for CountingBuffer<B> {
-        fn data(&self) -> &[u8] {
-            self.inner.data()
-        }
-
-        fn data_mut(&mut self) -> &mut [u8] {
-            self.inner.data_mut()
-        }
-
-        fn try_resize(&mut self, new_len: usize) -> Result<(), BufferError> {
-            self.resize_calls += 1;
-            self.inner.try_resize(new_len)
-        }
-    }
-
     let dtb = include_bytes!("dtb/test_props.dtb");
     let mut buf = CountingBuffer {
         inner: dtb_in_array::<2048>(dtb),
@@ -2147,6 +2128,159 @@ fn into_inner_vec() {
             .unwrap(),
         "updated"
     );
+}
+
+#[test]
+fn add_properties_resizes_once() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut raw = vec![0u8; dtb.len() * 2];
+    raw[..dtb.len()].copy_from_slice(dtb);
+    let mut buf = CountingBuffer {
+        inner: raw.as_mut_slice(),
+        resize_calls: 0,
+    };
+
+    let mut fdt_mut = FdtMut::new(&mut buf).unwrap();
+    let mut node = fdt_mut.find_node_mut("/test-props").unwrap();
+    node.add_properties(&[]).unwrap();
+    assert_eq!(fdt_mut.as_read_only().data(), dtb);
+    assert_eq!(buf.resize_calls, 0);
+
+    let mut fdt_mut = FdtMut::new(&mut buf).unwrap();
+    let mut node = fdt_mut.find_node_mut("/test-props").unwrap();
+    // "model" already exists in dt_strings (on /standard-props@1)
+    node.add_properties(&[
+        ("model", &"deduped"),
+        ("new-u32", &0x1234u32),
+        ("new-arr", &[1u32, 2u32]),
+        ("new-cstr", &c"hello"),
+        ("new-empty", b""),
+    ])
+    .unwrap();
+
+    let fdt = Fdt::new(fdt_mut.as_read_only().data()).unwrap();
+    let ro = fdt.find_node("/test-props").unwrap();
+    assert_eq!(
+        ro.property("model").unwrap().value_as::<&str>().unwrap(),
+        "deduped"
+    );
+    assert_eq!(
+        ro.property("new-u32").unwrap().value_as::<u32>().unwrap(),
+        0x1234
+    );
+    assert_eq!(
+        ro.property("new-arr")
+            .unwrap()
+            .value_as::<[u32; 2]>()
+            .unwrap(),
+        [1, 2]
+    );
+    assert_eq!(
+        ro.property("new-cstr")
+            .unwrap()
+            .value_as::<&core::ffi::CStr>()
+            .unwrap(),
+        c"hello"
+    );
+    assert_eq!(ro.property("new-empty").unwrap().value(), b"");
+    assert_eq!(buf.resize_calls, 1);
+}
+
+#[test]
+fn add_properties_rejects_invalid_and_duplicate_names() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+
+    let mut buf = vec![0u8; dtb.len() * 2];
+    buf[..dtb.len()].copy_from_slice(dtb);
+    let mut fdt_mut = FdtMut::new(buf.as_mut_slice()).unwrap();
+    let mut node = fdt_mut.find_node_mut("/test-props").unwrap();
+
+    assert_eq!(
+        node.add_properties(&[("valid-first", &1u32), ("bad name", &2u32)])
+            .unwrap_err(),
+        FdtMutError::InvalidPropertyName
+    );
+    assert_eq!(
+        node.add_properties(&[("valid-first", &1u32), ("str-prop", &"dup")])
+            .unwrap_err(),
+        FdtMutError::DuplicateProperty
+    );
+    assert_eq!(
+        node.add_properties(&[("dup-in-batch", &1u32), ("dup-in-batch", &2u32)])
+            .unwrap_err(),
+        FdtMutError::DuplicateProperty
+    );
+    assert_eq!(fdt_mut.as_read_only().data(), dtb);
+}
+
+#[test]
+fn add_properties_rejects_overflowing_batch_size() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+
+    let mut buf = vec![0u8; dtb.len() * 2];
+    buf[..dtb.len()].copy_from_slice(dtb);
+    let mut fdt_mut = FdtMut::new(buf.as_mut_slice()).unwrap();
+    let mut node = fdt_mut.find_node_mut("/test-props").unwrap();
+
+    let half_u32 = usize::try_from(u32::MAX / 2).unwrap() + 1;
+    let oversized_err = node
+        .add_properties(&[
+            ("big-a", &OversizedValue(half_u32)),
+            ("big-b", &OversizedValue(half_u32)),
+        ])
+        .unwrap_err();
+    assert!(matches!(
+        oversized_err,
+        FdtMutError::Resize(BufferError::FdtLimitExceeded { .. })
+    ));
+    assert_eq!(fdt_mut.as_read_only().data(), dtb);
+}
+
+#[test]
+fn add_properties_out_of_space_leaves_blob_unchanged() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+
+    // enough room for one property and the new names, not the whole batch
+    let mut small = vec![0xaau8; dtb.len() + 32];
+    small[..dtb.len()].copy_from_slice(dtb);
+    let original_small = small.clone();
+    {
+        let mut fdt_mut = FdtMut::new(small.as_mut_slice()).unwrap();
+        let mut node = fdt_mut.find_node_mut("/test-props").unwrap();
+        let err = node
+            .add_properties(&[("prop-one", &1u32), ("prop-two", &2u32)])
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            FdtMutError::Resize(BufferError::OutOfSpace { .. })
+        ));
+        assert_eq!(fdt_mut.as_read_only().data(), dtb);
+    }
+    assert_eq!(small, original_small);
+}
+
+struct CountingBuffer<B> {
+    inner: B,
+    resize_calls: usize,
+}
+
+impl<B: FdtBuffer> FdtBuffer for CountingBuffer<B> {
+    fn data(&self) -> &[u8] {
+        self.inner.data()
+    }
+
+    fn data_mut(&mut self) -> &mut [u8] {
+        self.inner.data_mut()
+    }
+
+    fn capacity(&self) -> usize {
+        self.inner.capacity()
+    }
+
+    fn try_resize(&mut self, new_len: usize) -> Result<(), BufferError> {
+        self.resize_calls += 1;
+        self.inner.try_resize(new_len)
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -595,7 +595,7 @@ impl<B: FdtBuffer> FdtMut<B> {
         }
     }
 
-    fn write_property_value_with_padding<T: ToPropertyValue>(
+    fn write_property_value_with_padding<T: ToPropertyValue + ?Sized>(
         &mut self,
         value: &T,
         val_len: usize,
