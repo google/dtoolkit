@@ -186,6 +186,11 @@ impl<B: FdtBuffer> FdtMut<B> {
     }
 
     /// Sets the physical ID of the system's boot CPU in the FDT header.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `FdtMut` was constructed using an `*_unchecked` constructor
+    /// with an invalid FDT blob.
     pub fn set_boot_cpuid_phys(&mut self, boot_cpuid_phys: u32) {
         self.header_mut().boot_cpuid_phys.set(boot_cpuid_phys);
     }
