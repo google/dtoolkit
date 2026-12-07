@@ -26,7 +26,7 @@ pub use node::{DeviceTreeNode, DeviceTreeNodeBuilder, DeviceTreeNodeRef};
 pub use property::DeviceTreeProperty;
 
 use crate::Tree;
-use crate::fdt::Fdt;
+use crate::fdt::{Fdt, FdtOptions};
 use crate::memreserve::MemoryReservation;
 
 /// A mutable, in-memory representation of a device tree.
@@ -196,7 +196,7 @@ impl Default for DeviceTree {
 /// should always be valid DTS.
 impl Display for DeviceTree {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        Fdt::new(&self.to_dtb())
+        Fdt::with_options(&self.to_dtb(), FdtOptions::new().max_depth(usize::MAX))
             .expect("DeviceTree::to_dtb() should always generate a valid FDT")
             .fmt(f)
     }

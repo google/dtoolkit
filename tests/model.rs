@@ -351,3 +351,18 @@ fn node_builder_root_and_children() {
     assert_eq!(root.property("reg").unwrap().value().len(), 16);
     assert_eq!(root.children().count(), 2);
 }
+
+#[test]
+fn display_formats_tree_deeper_than_default_max_depth() {
+    const DEPTH: usize = 70;
+    let mut leaf = DeviceTreeNode::new("n").unwrap();
+    for _ in 1..DEPTH {
+        let mut parent = DeviceTreeNode::new("n").unwrap();
+        parent.add_child(leaf);
+        leaf = parent;
+    }
+    let mut tree = DeviceTree::new();
+    tree.root.add_child(leaf);
+    let dts = format!("{tree}");
+    assert!(dts.starts_with("/dts-v1/;\n"));
+}
