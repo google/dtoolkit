@@ -36,6 +36,10 @@ pub trait FdtBuffer {
     /// the new elements must be initialized to 0. If `new_len` is less than
     /// the current length, the buffer is truncated to `new_len`.
     ///
+    /// On success, subsequent calls to [`data`](Self::data) and
+    /// [`data_mut`](Self::data_mut) must return slices of length `new_len`. On
+    /// error, the active bytes and length should remain unchanged.
+    ///
     /// The implementation may or may not update the length in the FDT header to
     /// match `new_len`.
     ///
@@ -86,16 +90,16 @@ impl FdtBuffer for [u8] {
     }
 
     fn try_resize(&mut self, new_len: usize) -> Result<(), BufferError> {
+        if new_len > self.len() {
+            return Err(BufferError::OutOfSpace {
+                requested: new_len,
+                capacity: self.len(),
+            });
+        }
         if self.len() < size_of::<FdtHeader>() {
             if new_len == 0 {
                 return Ok(());
             }
-            return Err(BufferError::OutOfSpace {
-                requested: new_len,
-                capacity: 0,
-            });
-        }
-        if new_len > self.len() {
             return Err(BufferError::OutOfSpace {
                 requested: new_len,
                 capacity: self.len(),
@@ -273,7 +277,7 @@ mod tests {
                 buf.try_resize(req),
                 Err(BufferError::OutOfSpace {
                     requested: req,
-                    capacity: 0,
+                    capacity: 20,
                 })
             );
         }

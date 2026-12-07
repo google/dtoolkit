@@ -1345,7 +1345,7 @@ fn create_out_of_space_leaves_buffer_unchanged() {
     assert_eq!(almost, [0xaau8; EMPTY_FDT_SIZE - 1]);
 
     let mut short = [0xaau8; 16];
-    assert_oos(FdtMut::create(short.as_mut_slice()).unwrap_err(), 0);
+    assert_oos(FdtMut::create(short.as_mut_slice()).unwrap_err(), 16);
     assert_eq!(short, [0xaau8; 16]);
 
     #[cfg(feature = "arrayvec07")]
