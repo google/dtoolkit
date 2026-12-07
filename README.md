@@ -103,7 +103,7 @@ fn patch_chosen(
 }
 ```
 
-### Applying overlays (requires `alloc`)
+### Applying overlays (requires `write` and `overlay`)
 
 ```rust
 use dtoolkit::error::OverlayError;

@@ -37,7 +37,7 @@
 //! properties in-place. Removals overwrite tokens with `FDT_NOP` tags, which
 //! can be reclaimed with [`FdtMut::compact`](fdt_mut::FdtMut::compact).
 //!
-//! [`Fdt`](fdt::Fdt) and [`DeviceTree`](model::DeviceTree) both implement the
+//! [`Fdt`](fdt::Fdt) and `DeviceTree` both implement the
 //! [`Tree`], [`Node`], and [`Property`] traits. You can call
 //! [`FdtMut::as_read_only`](fdt_mut::FdtMut::as_read_only) or
 //! [`FdtNodeMut::as_read_only`](fdt_mut::FdtNodeMut::as_read_only) for a
@@ -47,28 +47,26 @@
 //! certain operations such as node or property lookups run in linear time (use
 //! [`Fdt::events`](fdt::Fdt::events) for a single-pass traversal). If you need
 //! to perform lookups often, and you can spare extra memory, it might be
-//! beneficial to convert from [`Fdt`](fdt::Fdt) to
-//! [`DeviceTree`](model::DeviceTree) first.
+//! beneficial to convert from [`Fdt`](fdt::Fdt) to `DeviceTree` first.
 //!
 //! ## Intermediate Representation API
 //!
-//! The intermediate representation API is centered around the
-//! [`DeviceTree`](model::DeviceTree) struct (available with the `write`
-//! feature), which provides a mutable representation of a device tree built
-//! upon order-preserving hash maps. You can use this API to create new device
-//! trees from scratch, modify existing ones, and serialize them back to an FDT
-//! blob.
+//! The intermediate representation API is centered around the `DeviceTree`
+//! struct (available with the `write` feature), which provides a mutable
+//! representation of a device tree built upon order-preserving hash maps. You
+//! can use this API to create new device trees from scratch, modify existing
+//! ones, and serialize them back to an FDT blob.
 //!
 //! ## Cargo Features
 //!
 //! | Feature | Requires `alloc` | Description |
 //! | --- | --- | --- |
 //! | `default` | No | Empty by default (`#![no_std]`, no `alloc`). |
-//! | `alloc` | Yes | Owned [`FromPropertyValue`] / [`ToPropertyValue`] conversions ([`String`](alloc::string::String), [`CString`](alloc::ffi::CString), [`Vec`](alloc::vec::Vec)) and [`FdtBuffer`](fdt_mut::FdtBuffer) for [`Vec<u8>`](alloc::vec::Vec). |
-//! | `arrayvec07` | No | [`FdtBuffer`](fdt_mut::FdtBuffer) for [`arrayvec::ArrayVec<u8, N>`](arrayvec::ArrayVec). |
-//! | `heapless09` | No | [`FdtBuffer`](fdt_mut::FdtBuffer) for [`heapless::Vec<u8, N>`](heapless::Vec). |
-//! | `write` | Yes | In-memory [`DeviceTree`](model::DeviceTree) model ([`model`]). |
-//! | `overlay` | Yes | Overlay inspection ([`overlay`]), and overlay application ([`OverlayApplier`](model::overlay::OverlayApplier)) when combined with `write`. |
+//! | `alloc` | Yes | Owned [`FromPropertyValue`] / [`ToPropertyValue`] conversions (`alloc::string::String`, `alloc::ffi::CString`, `alloc::vec::Vec`) and [`FdtBuffer`](fdt_mut::FdtBuffer) for `Vec<u8>`. |
+//! | `arrayvec07` | No | [`FdtBuffer`](fdt_mut::FdtBuffer) for `arrayvec::ArrayVec<u8, N>`. |
+//! | `heapless09` | No | [`FdtBuffer`](fdt_mut::FdtBuffer) for `heapless::Vec<u8, N>`. |
+//! | `write` | Yes | In-memory `model::DeviceTree` model (`model`). |
+//! | `overlay` | Yes | Overlay inspection (`overlay`), and overlay application (`model::overlay::OverlayApplier`) when combined with `write`. |
 //!
 //! # Examples
 //!
