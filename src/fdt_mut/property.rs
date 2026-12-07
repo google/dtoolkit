@@ -8,12 +8,13 @@
 
 use core::fmt;
 use core::fmt::{Display, Formatter};
+use core::mem::offset_of;
 
 use zerocopy::{FromBytes, big_endian};
 
 use crate::error::FdtMutError;
 use crate::fdt::raw::{CursorState, RawCursor, RawProperty};
-use crate::fdt::{FDT_TAGSIZE, Fdt, FdtProperty};
+use crate::fdt::{FDT_TAGSIZE, Fdt, FdtProperty, FdtPropertyHeader};
 use crate::fdt_mut::FdtMut;
 use crate::fdt_mut::buffer::FdtBuffer;
 use crate::{Property, ToPropertyValue};
@@ -96,7 +97,7 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
 
         // Update the length in the FDT property header
         let (len_bytes, _) = <big_endian::U32>::mut_from_prefix(
-            &mut self.data.data_mut()[self.raw.offset() + FDT_TAGSIZE..],
+            &mut self.data.data_mut()[self.raw.offset() + offset_of!(FdtPropertyHeader, len)..],
         )
         .expect("Fdt should be valid");
         len_bytes.set(new_len_u32);

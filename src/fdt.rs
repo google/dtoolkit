@@ -127,8 +127,8 @@ impl FdtHeader {
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Unaligned, Immutable, KnownLayout)]
 pub(crate) struct FdtPropertyHeader {
     tag: big_endian::U32,
-    len: big_endian::U32,
-    nameoff: big_endian::U32,
+    pub(crate) len: big_endian::U32,
+    pub(crate) nameoff: big_endian::U32,
 }
 
 impl FdtPropertyHeader {
@@ -621,7 +621,7 @@ impl<'a> Fdt<'a> {
                     if !crate::validate::is_valid_property_name(name, options.strict_name_length) {
                         return Err(FdtParseError::new(
                             FdtErrorKind::InvalidPropertyName,
-                            prop.offset() + FDT_TAGSIZE,
+                            prop.offset() + core::mem::offset_of!(FdtPropertyHeader, nameoff),
                         ));
                     }
                 }
