@@ -53,7 +53,6 @@ impl MemoryReservation {
         Self { address, size }
     }
 
-    #[cfg(feature = "write")]
     pub(crate) const fn to_raw(self) -> RawMemoryReservation {
         RawMemoryReservation::new(self.address, self.size)
     }

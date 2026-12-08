@@ -29,11 +29,12 @@ use crate::fdt::{
     FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_LAST_COMP_VERSION, FDT_MAGIC, FDT_NOP, FDT_TAGSIZE,
     FDT_VERSION, Fdt, FdtHeader, FdtOptions,
 };
-use crate::memreserve::RawMemoryReservation;
+use crate::memreserve::{MemoryReservation, RawMemoryReservation};
 use crate::{ToPropertyValue, Tree};
 
+const MEMRSV_ENTRY_SIZE: usize = size_of::<RawMemoryReservation>();
 const EMPTY_FDT_MEMRSV_OFFSET: usize = size_of::<FdtHeader>();
-const EMPTY_FDT_STRUCT_OFFSET: usize = EMPTY_FDT_MEMRSV_OFFSET + size_of::<RawMemoryReservation>();
+const EMPTY_FDT_STRUCT_OFFSET: usize = EMPTY_FDT_MEMRSV_OFFSET + MEMRSV_ENTRY_SIZE;
 const EMPTY_FDT_STRUCT_SIZE: usize = size_of_val(&EMPTY_FDT_TOKENS);
 
 /// Size in bytes of an empty FDT blob created by [`FdtMut::create`].
@@ -188,6 +189,63 @@ impl<B: FdtBuffer> FdtMut<B> {
     /// Sets the physical ID of the system's boot CPU in the FDT header.
     pub fn set_boot_cpuid_phys(&mut self, boot_cpuid_phys: u32) {
         self.header_mut().boot_cpuid_phys.set(boot_cpuid_phys);
+    }
+
+    /// Appends `reservation` to the memory reservation block.
+    ///
+    /// Reuses padding between the reservation terminator and `dt_struct` if
+    /// there is room; otherwise shifts `dt_struct` and `dt_strings` right by
+    /// one entry. Leaves the FDT unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`BufferError`] if growing the buffer fails or if the
+    /// resulting FDT size exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `FdtMut` was constructed using an `*_unchecked` constructor
+    /// with an invalid FDT blob.
+    pub fn add_memory_reservation(
+        &mut self,
+        reservation: MemoryReservation,
+    ) -> Result<(), BufferError> {
+        let term_off = self.mem_rsvmap_terminator_offset();
+        let header = self.as_read_only().header();
+        let off_dt_struct_u32 = header.off_dt_struct();
+        let off_dt_strings_u32 = header.off_dt_strings();
+        let off_dt_struct = off_dt_struct_u32 as usize;
+        let off_dt_strings = off_dt_strings_u32 as usize;
+        let size_dt_strings = header.size_dt_strings() as usize;
+
+        if term_off + 2 * MEMRSV_ENTRY_SIZE > off_dt_struct {
+            let strings_end = off_dt_strings + size_dt_strings;
+            let required_size = (strings_end as u64).saturating_add(MEMRSV_ENTRY_SIZE as u64);
+            self.ensure_totalsize(required_size)?;
+
+            self.data.data_mut().copy_within(
+                off_dt_struct..strings_end,
+                off_dt_struct + MEMRSV_ENTRY_SIZE,
+            );
+
+            let rsv_u32 = u32::try_from(MEMRSV_ENTRY_SIZE).expect("reservation size fits in u32");
+            let header = self.header_mut();
+            header.off_dt_struct.set(off_dt_struct_u32 + rsv_u32);
+            header.off_dt_strings.set(off_dt_strings_u32 + rsv_u32);
+        }
+
+        let data = self.data.data_mut();
+        data[term_off..term_off + MEMRSV_ENTRY_SIZE]
+            .copy_from_slice(reservation.to_raw().as_bytes());
+        data[term_off + MEMRSV_ENTRY_SIZE..term_off + 2 * MEMRSV_ENTRY_SIZE]
+            .copy_from_slice(RawMemoryReservation::TERMINATOR.as_bytes());
+        Ok(())
+    }
+
+    fn mem_rsvmap_terminator_offset(&self) -> usize {
+        let fdt = self.as_read_only();
+        fdt.header().off_mem_rsvmap() as usize
+            + fdt.memory_reservations().count() * MEMRSV_ENTRY_SIZE
     }
 
     /// Returns the root node of the device tree.

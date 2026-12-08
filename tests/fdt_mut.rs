@@ -9,6 +9,7 @@
 use dtoolkit::error::{BufferError, FdtErrorKind, FdtMutError};
 use dtoolkit::fdt::{Fdt, FdtOptions};
 use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtBuffer, FdtMut};
+use dtoolkit::memreserve::MemoryReservation;
 use dtoolkit::standard::AddressSpaceProperties;
 use dtoolkit::{Node, Property, ToPropertyValue, Tree};
 #[cfg(feature = "alloc")]
@@ -19,6 +20,10 @@ use zerocopy::FromBytes;
 mod common;
 
 use common::{FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, build_dtb, push_token};
+
+/// Size in bytes of a single FDT memory reservation entry (two 64-bit values:
+/// address and size).
+const MEMRSV_ENTRY_SIZE: usize = 16;
 
 fn dtb_in_array<const N: usize>(dtb: &[u8]) -> [u8; N] {
     let mut buf = [0u8; N];
@@ -1397,4 +1402,37 @@ fn remove_child_matches_without_unit_address() {
     let mut root = fdt.root_mut();
     assert!(root.remove_child("child2"));
     assert!(root.child("child2").is_none());
+}
+
+#[test]
+fn add_memory_reservation_appends_entries() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    fdt.root_mut().add_property("kept", "ok").unwrap();
+    let base_len = fdt.as_read_only().data().len();
+
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    let r1 = MemoryReservation::new(0x4000, 0x1000).unwrap();
+    fdt.add_memory_reservation(r0).unwrap();
+    fdt.add_memory_reservation(r1).unwrap();
+
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(ro.data().len(), base_len + 2 * MEMRSV_ENTRY_SIZE);
+    assert_eq!(ro.memory_reservations().collect::<Vec<_>>(), vec![r0, r1]);
+    assert_eq!(
+        ro.root().property("kept").unwrap().value_as::<&str>(),
+        Ok("ok")
+    );
+}
+
+#[test]
+fn add_memory_reservation_out_of_space_preserves_blob() {
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE]).unwrap();
+    let snapshot = fdt.as_read_only().data().to_vec();
+
+    assert!(matches!(
+        fdt.add_memory_reservation(r0),
+        Err(BufferError::OutOfSpace { .. })
+    ));
+    assert_eq!(fdt.as_read_only().data(), snapshot.as_slice());
 }
