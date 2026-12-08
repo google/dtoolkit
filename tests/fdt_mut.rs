@@ -1369,3 +1369,32 @@ fn node_mut_parent_address_space() {
         }
     );
 }
+
+#[test]
+fn child_mut_matches_without_unit_address() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+    assert_eq!(root.child_mut("child2").unwrap().name(), "child2@42");
+}
+
+#[test]
+fn child_mut_matches_with_unit_address() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+    assert_eq!(root.child_mut("child2@42").unwrap().name(), "child2@42");
+}
+
+#[test]
+fn child_mut_rejects_mismatched_unit_address() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+    assert!(root.child_mut("child2@99").is_none());
+}
+
+#[test]
+fn remove_child_matches_without_unit_address() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+    assert!(root.remove_child("child2"));
+    assert!(root.child("child2").is_none());
+}
