@@ -1398,3 +1398,23 @@ fn remove_child_matches_without_unit_address() {
     assert!(root.remove_child("child2"));
     assert!(root.child("child2").is_none());
 }
+
+#[test]
+fn property_value_mut_updates_in_place() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_props.dtb")).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+    let mut prop = node.property_mut("u32-prop").unwrap();
+    prop.value_mut()
+        .copy_from_slice(&0xdead_beefu32.to_be_bytes());
+
+    let parsed = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(
+        parsed
+            .find_node("/test-props")
+            .unwrap()
+            .property("u32-prop")
+            .unwrap()
+            .value_as::<u32>(),
+        Ok(0xdead_beef)
+    );
+}

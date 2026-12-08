@@ -8,6 +8,7 @@
 
 use core::fmt;
 use core::fmt::{Display, Formatter};
+use core::ops::Range;
 
 use zerocopy::{FromBytes, big_endian};
 
@@ -123,6 +124,33 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
     #[must_use]
     pub fn as_read_only(&self) -> FdtProperty<'_> {
         self.raw.to_property(self.data.as_read_only())
+    }
+
+    const fn value_range(&self) -> Range<usize> {
+        let start = self.raw.value_offset();
+        start..start + self.raw.len() as usize
+    }
+
+    /// Returns a mutable slice over the raw value bytes of this property.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt_mut::FdtMut;
+    /// use dtoolkit::{Node, Property};
+    ///
+    /// # let dtb = *include_bytes!("../../tests/dtb/test_traversal.dtb");
+    /// let mut fdt = FdtMut::new(dtb).unwrap();
+    /// let mut node = fdt.find_node_mut("/a/b/c").unwrap();
+    /// let mut prop = node.property_mut("prop").unwrap();
+    /// prop.value_mut()
+    ///     .copy_from_slice(&0xdead_beefu32.to_be_bytes());
+    /// assert_eq!(prop.as_read_only().value_as::<u32>(), Ok(0xdead_beef));
+    /// ```
+    #[must_use]
+    pub fn value_mut(&mut self) -> &mut [u8] {
+        let range = self.value_range();
+        &mut self.data.data_mut()[range]
     }
 
     /// Removes the property by overwriting its structure with `NOP` tags.
