@@ -290,6 +290,18 @@ pub trait Tree<'a>: Copy {
         }
         Some(current_node)
     }
+
+    // Internal per-type override point for
+    // `TreeStandard::find_node_by_phandle`, since `TreeStandard` has a blanket
+    // impl for all `Tree` types.
+    #[doc(hidden)]
+    #[must_use]
+    fn find_node_by_phandle_impl(self, phandle: u32) -> Option<Self::Node> {
+        if !standard::is_valid_phandle(phandle) {
+            return None;
+        }
+        standard::find_phandle_iterative(self.root(), phandle)
+    }
 }
 
 /// A device tree node.

@@ -54,7 +54,7 @@ pub(crate) const FDT_PROP: u32 = 0x3;
 pub(crate) const FDT_NOP: u32 = 0x4;
 
 /// Default maximum allowed node nesting depth (including the root node).
-const DEFAULT_MAX_DEPTH: usize = 64;
+pub(crate) const DEFAULT_MAX_DEPTH: usize = 64;
 
 #[repr(C, packed)]
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Unaligned, Immutable, KnownLayout)]

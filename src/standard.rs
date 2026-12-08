@@ -22,10 +22,15 @@ pub use self::ranges::Range;
 pub use self::reg::Reg;
 pub use self::status::Status;
 use crate::error::{PropertyError, StandardError};
+use crate::fdt::DEFAULT_MAX_DEPTH;
 use crate::{Node, Property, Tree};
 
 pub(crate) const DEFAULT_ADDRESS_CELLS: u32 = 2;
 pub(crate) const DEFAULT_SIZE_CELLS: u32 = 1;
+
+pub(crate) const fn is_valid_phandle(phandle: u32) -> bool {
+    phandle != 0 && phandle != u32::MAX
+}
 
 /// Methods to access standard nodes on a device tree.
 pub trait TreeStandard<'a>: Tree<'a> {
@@ -73,6 +78,45 @@ pub trait TreeStandard<'a>: Tree<'a> {
         let node = self.find_node("/chosen")?;
         Some(Chosen::new(node))
     }
+
+    /// Finds the first node in the tree with the given `phandle` (or legacy
+    /// `linux,phandle`) value.
+    ///
+    /// Reserved phandle values `0` and `u32::MAX` always return `None`.
+    #[must_use]
+    fn find_node_by_phandle(self, phandle: u32) -> Option<Self::Node> {
+        self.find_node_by_phandle_impl(phandle)
+    }
+}
+
+pub(crate) fn find_phandle_iterative<'a, N: Node<'a>>(root: N, phandle: u32) -> Option<N> {
+    if root.phandle() == Ok(Some(phandle)) {
+        return Some(root);
+    }
+    let mut stack: [Option<N::Children>; DEFAULT_MAX_DEPTH] = core::array::from_fn(|_| None);
+    stack[0] = Some(root.children());
+    let mut depth = 1usize;
+    while depth > 0 {
+        let Some(child) = stack[depth - 1].as_mut().and_then(Iterator::next) else {
+            depth -= 1;
+            stack[depth] = None;
+            continue;
+        };
+        if child.phandle() == Ok(Some(phandle)) {
+            return Some(child);
+        }
+        if depth < DEFAULT_MAX_DEPTH {
+            stack[depth] = Some(child.children());
+            depth += 1;
+        } else {
+            for grand in child.children() {
+                if let Some(found) = find_phandle_iterative(grand, phandle) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
 }
 
 impl<'a, T: Tree<'a>> TreeStandard<'a> for T {}

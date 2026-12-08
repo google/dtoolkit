@@ -7,7 +7,7 @@
 // except according to those terms.
 
 use dtoolkit::error::PropertyError;
-use dtoolkit::fdt::Fdt;
+use dtoolkit::fdt::{Fdt, FdtOptions};
 use dtoolkit::fdt_mut::FdtMut;
 #[cfg(feature = "write")]
 use dtoolkit::model::DeviceTree;
@@ -322,6 +322,141 @@ fn check_phandle_malformed_does_not_fall_back<'a, T: Tree<'a>>(tree: T) {
     );
 }
 
+#[test]
+fn find_node_by_phandle_matches_root_fdt() {
+    with_phandle_fdt(|tree| check_find_node_by_phandle_matches_root(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn find_node_by_phandle_matches_root_model() {
+    with_phandle_model(|tree| check_find_node_by_phandle_matches_root(tree));
+}
+
+fn check_find_node_by_phandle_matches_root<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(tree.find_node_by_phandle(1).unwrap().name(), "");
+}
+
+#[test]
+fn find_node_by_phandle_matches_nested_node_fdt() {
+    with_phandle_fdt(|tree| check_find_node_by_phandle_matches_nested_node(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn find_node_by_phandle_matches_nested_node_model() {
+    with_phandle_model(|tree| check_find_node_by_phandle_matches_nested_node(tree));
+}
+
+fn check_find_node_by_phandle_matches_nested_node<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(tree.find_node_by_phandle(30).unwrap().name(), "serial@1000");
+}
+
+#[test]
+fn find_node_by_phandle_matches_legacy_only_fdt() {
+    with_phandle_fdt(|tree| check_find_node_by_phandle_matches_legacy_only(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn find_node_by_phandle_matches_legacy_only_model() {
+    with_phandle_model(|tree| check_find_node_by_phandle_matches_legacy_only(tree));
+}
+
+fn check_find_node_by_phandle_matches_legacy_only<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(tree.find_node_by_phandle(20).unwrap().name(), "legacy");
+}
+
+#[test]
+fn find_node_by_phandle_shadows_legacy_fdt() {
+    with_phandle_fdt(|tree| check_find_node_by_phandle_shadows_legacy(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn find_node_by_phandle_shadows_legacy_model() {
+    with_phandle_model(|tree| check_find_node_by_phandle_shadows_legacy(tree));
+}
+
+fn check_find_node_by_phandle_shadows_legacy<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(tree.find_node_by_phandle(10).unwrap().name(), "both");
+    assert!(tree.find_node_by_phandle(11).is_none());
+    assert_eq!(tree.find_node_by_phandle(12).unwrap().name(), "rev-both");
+    assert!(tree.find_node_by_phandle(13).is_none());
+}
+
+#[test]
+fn find_node_by_phandle_malformed_blocks_fallback_fdt() {
+    with_phandle_fdt(|tree| check_find_node_by_phandle_malformed_blocks_fallback(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn find_node_by_phandle_malformed_blocks_fallback_model() {
+    with_phandle_model(|tree| check_find_node_by_phandle_malformed_blocks_fallback(tree));
+}
+
+fn check_find_node_by_phandle_malformed_blocks_fallback<'a, T: Tree<'a>>(tree: T) {
+    assert!(tree.find_node_by_phandle(25).is_none());
+}
+
+#[test]
+fn find_node_by_phandle_rejects_reserved_fdt() {
+    with_phandle_fdt(|tree| check_find_node_by_phandle_rejects_reserved(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn find_node_by_phandle_rejects_reserved_model() {
+    with_phandle_model(|tree| check_find_node_by_phandle_rejects_reserved(tree));
+}
+
+fn check_find_node_by_phandle_rejects_reserved<'a, T: Tree<'a>>(tree: T) {
+    assert!(tree.find_node_by_phandle(0).is_none());
+    assert!(tree.find_node_by_phandle(u32::MAX).is_none());
+}
+
+#[test]
+fn find_node_by_phandle_returns_none_when_absent_fdt() {
+    with_phandle_fdt(|tree| check_find_node_by_phandle_returns_none_when_absent(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn find_node_by_phandle_returns_none_when_absent_model() {
+    with_phandle_model(|tree| check_find_node_by_phandle_returns_none_when_absent(tree));
+}
+
+fn check_find_node_by_phandle_returns_none_when_absent<'a, T: Tree<'a>>(tree: T) {
+    assert!(tree.find_node_by_phandle(999).is_none());
+}
+
+/// Exceeds the 64-entry iterative stack (`DEFAULT_MAX_DEPTH`) so the generic
+/// phandle traversal exercises its recursive fallback branch.
+const DEEP_PHANDLE_TREE_DEPTH: usize = 68;
+const DEEP_PHANDLE_VALUE: u32 = 0x4242;
+
+#[test]
+fn find_node_by_phandle_deep_tree_fdt() {
+    let dtb = build_deep_phandle_dtb();
+    let fdt = Fdt::with_options(&dtb, FdtOptions::new().max_depth(128)).unwrap();
+    check_find_node_by_phandle_deep_tree(fdt);
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn find_node_by_phandle_deep_tree_model() {
+    let dtb = build_deep_phandle_dtb();
+    let fdt = Fdt::with_options(&dtb, FdtOptions::new().max_depth(128)).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    check_find_node_by_phandle_deep_tree(&tree);
+}
+
+fn check_find_node_by_phandle_deep_tree<'a, T: Tree<'a>>(tree: T) {
+    let leaf = tree.find_node_by_phandle(DEEP_PHANDLE_VALUE).unwrap();
+    assert_eq!(leaf.name(), format!("n{}", DEEP_PHANDLE_TREE_DEPTH - 1));
+}
+
 fn with_phandle_fdt(check: impl FnOnce(Fdt<'_>)) {
     let dtb = build_phandle_dtb();
     let fdt = Fdt::new(&dtb).unwrap();
@@ -336,10 +471,29 @@ fn with_phandle_model(check: impl FnOnce(&DeviceTree)) {
     check(&tree);
 }
 
+fn build_deep_phandle_dtb() -> Vec<u8> {
+    let mut fdt_mut = FdtMut::create([0u8; 8192]).unwrap();
+    let mut path = String::from("/");
+    for level in 0..DEEP_PHANDLE_TREE_DEPTH {
+        let mut parent = fdt_mut.find_node_mut(&path).unwrap();
+        let name = format!("n{level}");
+        let mut child = parent.add_child(&name).unwrap();
+        if level == DEEP_PHANDLE_TREE_DEPTH - 1 {
+            child.add_property("phandle", DEEP_PHANDLE_VALUE).unwrap();
+        }
+        if path != "/" {
+            path.push('/');
+        }
+        path.push_str(&name);
+    }
+    fdt_mut.as_read_only().data().to_vec()
+}
+
 fn build_phandle_dtb() -> Vec<u8> {
     let mut fdt = FdtMut::create([0u8; 1024]).unwrap();
     {
         let mut root = fdt.root_mut();
+        root.add_property("phandle", 1u32).unwrap();
 
         let mut both = root.add_child("both").unwrap();
         both.add_property("phandle", 10u32).unwrap();
@@ -355,6 +509,18 @@ fn build_phandle_dtb() -> Vec<u8> {
         let mut malformed = root.add_child("malformed").unwrap();
         malformed.add_property("phandle", [1u8, 2]).unwrap();
         malformed.add_property("linux,phandle", 25u32).unwrap();
+
+        let mut reserved = root.add_child("reserved").unwrap();
+        reserved.add_property("phandle", 0u32).unwrap();
+
+        let mut reserved_max = root.add_child("reserved-max").unwrap();
+        reserved_max.add_property("phandle", u32::MAX).unwrap();
+
+        let mut soc = root.add_child("soc").unwrap();
+        soc.add_child("serial@1000")
+            .unwrap()
+            .add_property("phandle", 30u32)
+            .unwrap();
     }
     fdt.as_read_only().data().to_vec()
 }
