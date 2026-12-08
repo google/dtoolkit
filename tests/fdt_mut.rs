@@ -773,6 +773,21 @@ fn from_raw_with_options_mut_rejects_invalid_headers() {
 }
 
 #[test]
+fn from_raw_mut_rejects_null_pointer() {
+    // SAFETY: null pointers are rejected before any dereference.
+    let err = unsafe { FdtMut::from_raw(core::ptr::null_mut()) }.unwrap_err();
+    assert_eq!(err.kind, FdtErrorKind::NullPointer);
+}
+
+#[test]
+fn from_raw_with_options_mut_rejects_null_pointer() {
+    // SAFETY: null pointers are rejected before any dereference.
+    let err = unsafe { FdtMut::from_raw_with_options(core::ptr::null_mut(), FdtOptions::new()) }
+        .unwrap_err();
+    assert_eq!(err.kind, FdtErrorKind::NullPointer);
+}
+
+#[test]
 fn slice_buffer_into_fdt_uses_totalsize() {
     let dtb = include_bytes!("dtb/test.dtb");
     let mut buf = dtb_in_array::<256>(dtb);

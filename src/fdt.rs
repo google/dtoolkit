@@ -392,15 +392,18 @@ impl<'a> Fdt<'a> {
     ///
     /// # Safety
     ///
-    /// If `options.max_size >= size_of::<FdtHeader>()` (40 bytes), `data` must
-    /// be valid and accessible for reading at least 8 bytes (`magic` and
-    /// `totalsize`), and if the header contains a valid FDT magic number and
-    /// `40 <= totalsize <= options.max_size`, the memory region starting at
-    /// `data` and spanning `totalsize` bytes must be valid and accessible for
-    /// reading for the lifetime `'a`. There must be no existing mutable
-    /// references to the same data for the lifetime `'a`.
+    /// If `data` is non-null and `options.max_size >= size_of::<FdtHeader>()`
+    /// (40 bytes), `data` must be valid and accessible for reading at least
+    /// 8 bytes (`magic` and `totalsize`), and if the header contains a valid
+    /// FDT magic number and `40 <= totalsize <= options.max_size`, the memory
+    /// region starting at `data` and spanning `totalsize` bytes must be valid
+    /// and accessible for reading for the lifetime `'a`. There must be no
+    /// existing mutable references to the same data for the lifetime `'a`.
     ///
     /// # Errors
+    ///
+    /// Returns [`FdtErrorKind::NullPointer`] if `data` is null (and
+    /// `options.max_size >= 40`).
     ///
     /// Returns [`FdtErrorKind::InvalidLength`] if `options.max_size` is smaller
     /// than an FDT header, or if the `totalsize` field in the header is smaller
@@ -429,38 +432,13 @@ impl<'a> Fdt<'a> {
         data: *const u8,
         options: FdtOptions,
     ) -> Result<Self, FdtParseError> {
-        if options.max_size < size_of::<FdtHeader>() {
-            return Err(FdtParseError::new(FdtErrorKind::InvalidLength, 0));
-        }
+        // SAFETY: Caller guarantees an 8-byte readable prefix when `data` is
+        // non-null and `options.max_size >= size_of::<FdtHeader>()`.
+        let size = unsafe { Self::raw_totalsize(data, options.max_size)? };
 
-        // SAFETY: `options.max_size >= size_of::<FdtHeader>()` (40 bytes), and
-        // the caller guarantees that at least the 8-byte `(magic, totalsize)`
-        // prefix at `data` is valid for reading.
-        let [magic, totalsize] =
-            unsafe { ptr::read_unaligned(data.cast::<[big_endian::U32; 2]>()) };
-
-        if magic.get() != FDT_MAGIC {
-            return Err(FdtParseError::new(
-                FdtErrorKind::InvalidMagic,
-                offset_of!(FdtHeader, magic),
-            ));
-        }
-
-        let size = totalsize.get() as usize;
-        // `core::slice::from_raw_parts` requires that the total slice size
-        // does not exceed `isize::MAX` bytes.
-        let max_valid_len = options.max_size.min(isize::MAX.cast_unsigned());
-        if !(size_of::<FdtHeader>()..=max_valid_len).contains(&size) {
-            return Err(FdtParseError::new(
-                FdtErrorKind::InvalidLength,
-                offset_of!(FdtHeader, totalsize),
-            ));
-        }
-
-        // SAFETY: We verified that the header magic is valid and that `size` is
-        // at least `size_of::<FdtHeader>()` and at most `options.max_size` (and
-        // `isize::MAX`). The caller guarantees that `data` is valid for reading
-        // `totalsize` bytes when `40 <= totalsize <= options.max_size`.
+        // SAFETY: `raw_totalsize` verified `data` is non-null, magic matches,
+        // and `40 <= size <= options.max_size.min(isize::MAX)`. Caller
+        // guarantees `size` readable bytes for `'a`.
         let slice = unsafe { core::slice::from_raw_parts(data, size) };
         Self::with_options(slice, options)
     }
@@ -469,14 +447,16 @@ impl<'a> Fdt<'a> {
     ///
     /// # Safety
     ///
-    /// The `data` pointer must be valid and accessible for reading at least
-    /// 8 bytes (`magic` and `totalsize`), and if the header contains a valid
-    /// FDT magic number and `totalsize >= 40`, the memory region starting at
-    /// `data` and spanning `totalsize` bytes must be valid and accessible for
-    /// reading for the lifetime `'a`. There must be no existing mutable
+    /// If `data` is non-null, it must be valid and accessible for reading at
+    /// least 8 bytes (`magic` and `totalsize`), and if the header contains a
+    /// valid FDT magic number and `totalsize >= 40`, the memory region starting
+    /// at `data` and spanning `totalsize` bytes must be valid and accessible
+    /// for reading for the lifetime `'a`. There must be no existing mutable
     /// references to the same data for the lifetime `'a`.
     ///
     /// # Errors
+    ///
+    /// Returns [`FdtErrorKind::NullPointer`] if `data` is null.
     ///
     /// Returns [`FdtErrorKind::InvalidLength`] if the `totalsize` field in the
     /// header exceeds `isize::MAX` bytes.
@@ -499,9 +479,54 @@ impl<'a> Fdt<'a> {
         a bootloader. The user must ensure it trusts the data."
     )]
     pub unsafe fn from_raw(data: *const u8) -> Result<Self, FdtParseError> {
-        // SAFETY: The caller guarantees that `data` points to a readable FDT
-        // header and spans `totalsize` bytes when the header is valid.
+        // SAFETY: Null pointers are rejected by `from_raw_with_options`. When
+        // `data` is non-null, the caller guarantees that `data` points to a
+        // readable FDT header and spans `totalsize` bytes when the header is
+        // valid.
         unsafe { Self::from_raw_with_options(data, FdtOptions::new()) }
+    }
+
+    /// Reads and validates the 8-byte `(magic, totalsize)` prefix at `data`.
+    ///
+    /// # Safety
+    ///
+    /// If `data` is non-null and `max_size >= size_of::<FdtHeader>()`, `data`
+    /// must be valid and accessible for reading at least 8 bytes (`magic` and
+    /// `totalsize`).
+    #[expect(
+        unsafe_code,
+        reason = "Shared 8-byte raw FDT prefix probe for raw pointer APIs."
+    )]
+    unsafe fn raw_totalsize(data: *const u8, max_size: usize) -> Result<usize, FdtParseError> {
+        if max_size < size_of::<FdtHeader>() {
+            return Err(FdtParseError::new(FdtErrorKind::InvalidLength, 0));
+        }
+        if data.is_null() {
+            return Err(FdtParseError::new(FdtErrorKind::NullPointer, 0));
+        }
+
+        // SAFETY: `data` is non-null, `max_size >= size_of::<FdtHeader>()`, and
+        // caller guarantees 8 readable bytes at `data`.
+        let [magic, totalsize] =
+            unsafe { ptr::read_unaligned(data.cast::<[big_endian::U32; 2]>()) };
+
+        if magic.get() != FDT_MAGIC {
+            return Err(FdtParseError::new(
+                FdtErrorKind::InvalidMagic,
+                offset_of!(FdtHeader, magic),
+            ));
+        }
+
+        let size = totalsize.get() as usize;
+        let max_valid_len = max_size.min(isize::MAX.cast_unsigned());
+        if !(size_of::<FdtHeader>()..=max_valid_len).contains(&size) {
+            return Err(FdtParseError::new(
+                FdtErrorKind::InvalidLength,
+                offset_of!(FdtHeader, totalsize),
+            ));
+        }
+
+        Ok(size)
     }
 
     fn validate(self, options: &FdtOptions) -> Result<(), FdtParseError> {
@@ -1225,6 +1250,26 @@ mod tests {
         }
         .unwrap();
         assert_eq!(fdt.data().len(), FDT_HEADER_OK.len());
+    }
+
+    #[test]
+    #[expect(unsafe_code, reason = "Testing null pointer handling in from_raw")]
+    fn from_raw_rejects_null_pointer() {
+        // SAFETY: null pointers are rejected before any dereference.
+        let err = unsafe { Fdt::from_raw(ptr::null()) }.unwrap_err();
+        assert_eq!(err, FdtParseError::new(FdtErrorKind::NullPointer, 0));
+    }
+
+    #[test]
+    #[expect(
+        unsafe_code,
+        reason = "Testing null pointer handling in from_raw_with_options"
+    )]
+    fn from_raw_with_options_rejects_null_pointer() {
+        // SAFETY: null pointers are rejected before any dereference.
+        let err =
+            unsafe { Fdt::from_raw_with_options(ptr::null(), FdtOptions::new()) }.unwrap_err();
+        assert_eq!(err, FdtParseError::new(FdtErrorKind::NullPointer, 0));
     }
 
     /// Builds an FDT blob for the memory reservation tests below.

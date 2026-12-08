@@ -590,12 +590,12 @@ impl<'a> FdtMut<&'a mut [u8]> {
     ///
     /// # Safety
     ///
-    /// If `options.max_size >= size_of::<FdtHeader>()` (40 bytes), `data` must
-    /// be valid and accessible for reading at least 8 bytes (`magic` and
-    /// `totalsize`), and if the header contains a valid FDT magic number and
-    /// `40 <= totalsize <= options.max_size`, the memory region starting at
-    /// `data` and spanning `totalsize` bytes must be valid and accessible for
-    /// reading and writing for the lifetime `'a`.
+    /// If `data` is non-null and `options.max_size >= size_of::<FdtHeader>()`
+    /// (40 bytes), `data` must be valid and accessible for reading at least
+    /// 8 bytes (`magic` and `totalsize`), and if the header contains a valid
+    /// FDT magic number and `40 <= totalsize <= options.max_size`, the memory
+    /// region starting at `data` and spanning `totalsize` bytes must be valid
+    /// and accessible for reading and writing for the lifetime `'a`.
     ///
     /// # Errors
     ///
@@ -622,16 +622,18 @@ impl<'a> FdtMut<&'a mut [u8]> {
         data: *mut u8,
         options: FdtOptions,
     ) -> Result<Self, FdtParseError> {
-        // SAFETY: The caller guarantees that `data` points to a readable FDT
-        // header prefix (when `options.max_size >= size_of::<FdtHeader>()`) and
-        // spans `totalsize` writable bytes when the FDT is valid and
+        // SAFETY: Null pointers are rejected by `Fdt::from_raw_with_options`.
+        // When `data` is non-null, the caller guarantees that `data` points to
+        // a readable FDT header prefix (when
+        // `options.max_size >= size_of::<FdtHeader>()`) and spans `totalsize`
+        // writable bytes when the FDT is valid and
         // `40 <= totalsize <= options.max_size`.
         let size = unsafe { Fdt::from_raw_with_options(data.cast_const(), options)? }
             .data()
             .len();
-        // SAFETY: `Fdt::from_raw_with_options` validated the entire `size`-byte
-        // FDT blob and verified `size <= options.max_size` (and
-        // `size <= isize::MAX`).
+        // SAFETY: `Fdt::from_raw_with_options` verified `data` is non-null,
+        // validated the entire `size`-byte FDT blob, and verified
+        // `size <= options.max_size` (and `size <= isize::MAX`).
         let slice = unsafe { core::slice::from_raw_parts_mut(data, size) };
         Ok(Self::new_unchecked(slice))
     }
@@ -646,15 +648,15 @@ impl<'a> FdtMut<&'a mut [u8]> {
     ///
     /// # Safety
     ///
-    /// The `data` pointer must be valid and accessible for reading at least
-    /// 8 bytes (`magic` and `totalsize`), and if the header contains a valid
-    /// FDT magic number and `totalsize >= 40`, the memory region starting at
-    /// `data` and spanning `totalsize` bytes must be valid and accessible for
-    /// reading and writing for the lifetime `'a`.
+    /// If `data` is non-null, it must be valid and accessible for reading at
+    /// least 8 bytes (`magic` and `totalsize`), and if the header contains a
+    /// valid FDT magic number and `totalsize >= 40`, the memory region starting
+    /// at `data` and spanning `totalsize` bytes must be valid and accessible
+    /// for reading and writing for the lifetime `'a`.
     ///
     /// # Errors
     ///
-    /// This function can return the same errors as [`FdtMut::new`].
+    /// This function can return the same errors as [`Fdt::from_raw`].
     ///
     /// # Examples
     ///
@@ -671,8 +673,10 @@ impl<'a> FdtMut<&'a mut [u8]> {
         a bootloader. The user must ensure it trusts the data."
     )]
     pub unsafe fn from_raw(data: *mut u8) -> Result<Self, FdtParseError> {
-        // SAFETY: The caller guarantees that `data` points to a readable FDT
-        // header and spans `totalsize` writable bytes when the header is valid.
+        // SAFETY: Null pointers are rejected by `from_raw_with_options`. When
+        // `data` is non-null, the caller guarantees that `data` points to a
+        // readable FDT header and spans `totalsize` writable bytes when the
+        // header is valid.
         unsafe { Self::from_raw_with_options(data, FdtOptions::new()) }
     }
 }

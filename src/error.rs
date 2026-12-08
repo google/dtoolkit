@@ -94,6 +94,9 @@ pub enum FdtErrorKind {
     /// Node nesting depth exceeded the configured limit.
     #[error("FDT nesting depth exceeds maximum allowed")]
     MaxDepthExceeded,
+    /// A null pointer was passed to a raw FDT constructor.
+    #[error("Null FDT pointer")]
+    NullPointer,
 }
 
 /// An error that can occur when parsing a property.
