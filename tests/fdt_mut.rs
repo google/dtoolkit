@@ -1436,3 +1436,58 @@ fn add_memory_reservation_out_of_space_preserves_blob() {
     ));
     assert_eq!(fdt.as_read_only().data(), snapshot.as_slice());
 }
+
+#[test]
+fn remove_memory_reservation_out_of_bounds_returns_none() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    fdt.add_memory_reservation(r0).unwrap();
+    let snapshot = fdt.as_read_only().data().to_vec();
+
+    assert_eq!(fdt.remove_memory_reservation(1), None);
+    assert_eq!(fdt.as_read_only().data(), snapshot.as_slice());
+    assert_eq!(
+        fdt.as_read_only().memory_reservations().collect::<Vec<_>>(),
+        vec![r0]
+    );
+}
+
+#[test]
+fn remove_memory_reservation_shifts_following_entries() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    let r1 = MemoryReservation::new(0x4000, 0x1000).unwrap();
+    let r2 = MemoryReservation::new(0x8000, 0x3000).unwrap();
+    fdt.add_memory_reservation(r0).unwrap();
+    fdt.add_memory_reservation(r1).unwrap();
+    fdt.add_memory_reservation(r2).unwrap();
+    let len_with_three = fdt.as_read_only().data().len();
+
+    assert_eq!(fdt.remove_memory_reservation(1), Some(r1));
+    assert_eq!(fdt.as_read_only().data().len(), len_with_three);
+    assert_eq!(
+        fdt.as_read_only().memory_reservations().collect::<Vec<_>>(),
+        vec![r0, r2]
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn add_memory_reservation_reuses_freed_slot() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    let r1 = MemoryReservation::new(0x4000, 0x1000).unwrap();
+    let r2 = MemoryReservation::new(0x8000, 0x3000).unwrap();
+    fdt.add_memory_reservation(r0).unwrap();
+    fdt.add_memory_reservation(r1).unwrap();
+    let len_with_two = fdt.as_read_only().data().len();
+
+    assert_eq!(fdt.remove_memory_reservation(0), Some(r0));
+    fdt.add_memory_reservation(r2).unwrap();
+    assert_eq!(fdt.as_read_only().data().len(), len_with_two);
+    assert_eq!(
+        fdt.as_read_only().memory_reservations().collect::<Vec<_>>(),
+        vec![r1, r2]
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}

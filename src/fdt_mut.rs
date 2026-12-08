@@ -242,6 +242,32 @@ impl<B: FdtBuffer> FdtMut<B> {
         Ok(())
     }
 
+    /// Removes and returns the memory reservation at `index`, or `None` if
+    /// `index` is out of bounds.
+    ///
+    /// Does not move `dt_struct`; the freed entry becomes padding before it
+    /// that subsequent [`Self::add_memory_reservation`] calls can reuse.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `FdtMut` was constructed using an `*_unchecked` constructor
+    /// with an invalid FDT blob.
+    pub fn remove_memory_reservation(&mut self, index: usize) -> Option<MemoryReservation> {
+        let fdt = self.as_read_only();
+        let off_mem_rsvmap = fdt.header().off_mem_rsvmap() as usize;
+        let mut iter = fdt.memory_reservations();
+        let removed = iter.nth(index)?;
+        let entry_off = off_mem_rsvmap + index * MEMRSV_ENTRY_SIZE;
+        let term_off = entry_off + (1 + iter.count()) * MEMRSV_ENTRY_SIZE;
+
+        let data = self.data.data_mut();
+        data.copy_within(
+            entry_off + MEMRSV_ENTRY_SIZE..term_off + MEMRSV_ENTRY_SIZE,
+            entry_off,
+        );
+        Some(removed)
+    }
+
     fn mem_rsvmap_terminator_offset(&self) -> usize {
         let fdt = self.as_read_only();
         fdt.header().off_mem_rsvmap() as usize
