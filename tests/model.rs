@@ -351,3 +351,44 @@ fn node_builder_root_and_children() {
     assert_eq!(root.property("reg").unwrap().value().len(), 16);
     assert_eq!(root.children().count(), 2);
 }
+
+#[test]
+fn child_mut_matches_without_unit_address() {
+    let mut tree = DeviceTree::new();
+    tree.root
+        .add_child(DeviceTreeNode::new("serial@1000").unwrap());
+
+    assert_eq!(tree.root.child_mut("serial").unwrap().name(), "serial@1000");
+}
+
+#[test]
+fn child_mut_matches_with_unit_address() {
+    let mut tree = DeviceTree::new();
+    tree.root
+        .add_child(DeviceTreeNode::new("serial@1000").unwrap());
+
+    assert_eq!(
+        tree.root.child_mut("serial@1000").unwrap().name(),
+        "serial@1000"
+    );
+}
+
+#[test]
+fn child_mut_rejects_mismatched_unit_address() {
+    let mut tree = DeviceTree::new();
+    tree.root
+        .add_child(DeviceTreeNode::new("serial@1000").unwrap());
+
+    assert!(tree.root.child_mut("serial@2000").is_none());
+}
+
+#[test]
+fn remove_child_matches_without_unit_address() {
+    let mut tree = DeviceTree::new();
+    tree.root
+        .add_child(DeviceTreeNode::new("serial@1000").unwrap());
+
+    let removed = tree.root.remove_child("serial").unwrap();
+    assert_eq!(removed.name(), "serial@1000");
+    assert!(tree.root.child("serial").is_none());
+}

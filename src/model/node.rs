@@ -282,11 +282,12 @@ impl DeviceTreeNode {
         self.children.values_mut()
     }
 
-    /// Finds a child by its name and returns a mutable reference to it.
+    /// Finds a child by its name and returns a mutable reference to it
+    /// (matching the rules of [`Node::child`]).
     ///
     /// # Performance
     ///
-    /// This is a constant-time operation.
+    /// Constant-time if `name` includes a unit-address, linear-time otherwise.
     ///
     /// # Examples
     ///
@@ -302,7 +303,13 @@ impl DeviceTreeNode {
     /// ```
     #[must_use]
     pub fn child_mut(&mut self, name: &str) -> Option<&mut DeviceTreeNode> {
-        self.children.get_mut(name)
+        if name.contains('@') {
+            self.children.get_mut(name)
+        } else {
+            self.children
+                .values_mut()
+                .find(|child| child.name_without_address() == name)
+        }
     }
 
     /// Adds a child to this node.
@@ -354,7 +361,8 @@ impl DeviceTreeNode {
         self.children.entry(child.name.clone()).or_insert(child)
     }
 
-    /// Removes a child from this node by its name.
+    /// Removes a child from this node by its name (matching the rules of
+    /// [`Node::child`]).
     ///
     /// # Performance
     ///
@@ -374,7 +382,15 @@ impl DeviceTreeNode {
     /// assert!(node.child("child").is_none());
     /// ```
     pub fn remove_child(&mut self, name: &str) -> Option<DeviceTreeNode> {
-        self.children.shift_remove(name)
+        if name.contains('@') {
+            self.children.shift_remove(name)
+        } else {
+            let index = self
+                .children
+                .values()
+                .position(|child| child.name_without_address() == name)?;
+            self.children.shift_remove_index(index).map(|(_, v)| v)
+        }
     }
 
     /// Returns a read-only view of this node.
