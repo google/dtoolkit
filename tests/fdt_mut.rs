@@ -26,6 +26,10 @@ fn dtb_in_array<const N: usize>(dtb: &[u8]) -> [u8; N] {
     buf
 }
 
+fn test_props_fdt() -> FdtMut<[u8; 1024]> {
+    FdtMut::new(dtb_in_array::<1024>(include_bytes!("dtb/test_props.dtb"))).unwrap()
+}
+
 #[test]
 fn set_boot_cpuid_phys() {
     let dtb = include_bytes!("dtb/test_props.dtb");
@@ -1417,4 +1421,59 @@ fn property_value_mut_updates_in_place() {
             .value_as::<u32>(),
         Ok(0xdead_beef)
     );
+}
+
+#[test]
+fn property_resize_grows_and_zeroes_new_bytes() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+    let mut prop = node.property_mut("u32-prop").unwrap();
+    let orig = prop.as_read_only().value().to_vec();
+
+    let grown = prop.resize(10).unwrap();
+    assert_eq!(&grown[..orig.len()], orig.as_slice());
+    assert_eq!(&grown[orig.len()..], &[0; 6]);
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_resize_into_nops_zeroes_reclaimed_bytes() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_props.dtb")).unwrap();
+    let initial_totalsize = fdt.as_read_only().data().len();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+    assert!(node.remove_property("u64-prop"));
+
+    let mut prop = node.property_mut("u32-prop").unwrap();
+    let orig = prop.as_read_only().value().to_vec();
+    let grown = prop.resize(12).unwrap();
+    assert_eq!(&grown[..orig.len()], orig.as_slice());
+    assert_eq!(&grown[orig.len()..], &[0; 8]);
+    assert_eq!(fdt.as_read_only().data().len(), initial_totalsize);
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_resize_shrinks_and_preserves_prefix() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_props.dtb")).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+    let mut prop = node.property_mut("u32-prop").unwrap();
+    let orig = prop.as_read_only().value().to_vec();
+
+    assert_eq!(prop.resize(2).unwrap(), &orig[..2]);
+    assert_eq!(prop.as_read_only().value(), &orig[..2]);
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_resize_out_of_space_preserves_blob() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+    let mut prop = node.property_mut("u32-prop").unwrap();
+
+    assert!(matches!(
+        prop.resize(128),
+        Err(FdtMutError::Resize(BufferError::OutOfSpace { .. }))
+    ));
+    assert_eq!(fdt.as_read_only().data(), dtb);
 }
