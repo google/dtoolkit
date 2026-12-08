@@ -1356,3 +1356,16 @@ fn create_out_of_space_leaves_buffer_unchanged() {
         EMPTY_FDT_SIZE - 1,
     );
 }
+
+#[test]
+fn node_mut_parent_address_space() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_props.dtb")).unwrap();
+    let node = fdt.find_node_mut("/standard-props").unwrap();
+    assert_eq!(
+        node.parent_address_space(),
+        AddressSpaceProperties {
+            address_cells: 2,
+            size_cells: 2,
+        }
+    );
+}

@@ -384,6 +384,13 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         self.as_read_only().offset()
     }
 
+    /// Returns the `#address-cells` and `#size-cells` properties of this
+    /// node's parent node.
+    #[must_use]
+    pub fn parent_address_space(&self) -> AddressSpaceProperties {
+        self.parent_address_space
+    }
+
     impl_read_only_node_methods!(
         node = FdtNode<'_>,
         property = FdtProperty<'_>,
