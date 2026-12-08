@@ -30,6 +30,11 @@ impl<'a, B: FdtBuffer> FdtPropertyMut<'a, B> {
     pub(crate) const fn new(data: &'a mut FdtMut<B>, raw: RawProperty) -> Self {
         Self { data, raw }
     }
+
+    pub(crate) fn into_value_mut(self) -> &'a mut [u8] {
+        let range = self.value_range();
+        &mut self.data.data_mut()[range]
+    }
 }
 
 impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
@@ -116,6 +121,14 @@ impl<B: FdtBuffer> FdtPropertyMut<'_, B> {
         let new_padded = Fdt::align_tag_offset(new_len);
         self.data.data_mut()[value_offset + preserve_len..value_offset + new_padded].fill(0);
         Ok(self.value_mut())
+    }
+
+    pub(crate) fn reset_zeroed(&mut self, new_len: usize) -> Result<(), FdtMutError> {
+        self.resize_raw(new_len)?;
+        let value_offset = self.raw.value_offset();
+        let new_padded = Fdt::align_tag_offset(new_len);
+        self.data.data_mut()[value_offset..value_offset + new_padded].fill(0);
+        Ok(())
     }
 
     fn resize_raw(&mut self, new_len: usize) -> Result<(), FdtMutError> {

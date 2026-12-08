@@ -198,6 +198,52 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         self.property_entry(name).insert_entry(value)
     }
 
+    /// Sets property `name` to `len` zero-initialized bytes and returns a
+    /// mutable slice over its value bytes.
+    ///
+    /// Resizes and zeroes the property in place if present, or inserts a new
+    /// zero-initialized property otherwise. Equivalent to
+    /// [`set_property`](Self::set_property) with an all-zero slice of length
+    /// `len`, without needing a temporary buffer. Leaves the FDT unchanged on
+    /// error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] if `name` is not a valid
+    /// device tree property name, or [`FdtMutError::Resize`] if resizing fails
+    /// or exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtMut};
+    /// use dtoolkit::{Node, Property};
+    ///
+    /// let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// let slot = root.set_property_placeholder("rng-seed", 4).unwrap();
+    /// slot.copy_from_slice(&[1, 2, 3, 4]);
+    /// assert_eq!(root.property("rng-seed").unwrap().value(), &[1, 2, 3, 4]);
+    /// ```
+    pub fn set_property_placeholder(
+        &mut self,
+        name: &str,
+        len: usize,
+    ) -> Result<&mut [u8], FdtMutError> {
+        match self.property_entry(name) {
+            PropertyEntry::Occupied(mut prop) => {
+                prop.reset_zeroed(len)?;
+                Ok(prop.into_value_mut())
+            }
+            PropertyEntry::Vacant(entry) => Ok(entry.insert_placeholder(len)?.into_value_mut()),
+        }
+    }
+
     /// Removes a property from this node by its name.
     ///
     /// This is a convenience method that finds a property by name and calls

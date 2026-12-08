@@ -1708,3 +1708,51 @@ fn set_property_out_of_space_preserves_blob() {
     ));
     assert_eq!(fdt.as_read_only().data(), dtb);
 }
+
+#[test]
+fn set_property_placeholder_inserts_zeroed() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let slot = node.set_property_placeholder("rng-seed", 6).unwrap();
+    assert_eq!(slot, &[0; 6]);
+    slot.copy_from_slice(b"abcdef");
+    assert_eq!(node.property("rng-seed").unwrap().value(), b"abcdef");
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn set_property_placeholder_resizes_existing() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let resized = node.set_property_placeholder("u32-prop", 8).unwrap();
+    assert_eq!(resized, &[0; 8]);
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn set_property_placeholder_rejects_invalid_name() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    assert_eq!(
+        node.set_property_placeholder("bad name", 4).unwrap_err(),
+        FdtMutError::InvalidPropertyName
+    );
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn set_property_placeholder_out_of_space_preserves_blob() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    assert!(matches!(
+        node.set_property_placeholder("no-room", 4),
+        Err(FdtMutError::Resize(BufferError::OutOfSpace { .. }))
+    ));
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
