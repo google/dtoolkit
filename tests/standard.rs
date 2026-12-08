@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use dtoolkit::error::PropertyError;
 use dtoolkit::fdt::Fdt;
 #[cfg(feature = "write")]
 use dtoolkit::model::DeviceTree;
@@ -255,4 +256,62 @@ fn node_standard<'a, T: Tree<'a>>(tree: T) {
     assert!(!l2.is_compatible("arm,cortex-a9"));
     assert!(l2.compatible().is_none());
     assert_eq!(l2.model().expect("model should be valid"), None);
+}
+
+#[test]
+fn aliases_lookup_fdt() {
+    let dtb = include_bytes!("dtb/test_aliases.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+    check_aliases(fdt);
+}
+
+#[test]
+fn aliases_display_fdt() {
+    let dtb = include_bytes!("dtb/test_aliases.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+    assert!(format!("{}", fdt.aliases().unwrap()).starts_with("aliases {"));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn aliases_lookup_model() {
+    let dtb = include_bytes!("dtb/test_aliases.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    check_aliases(&tree);
+}
+
+#[test]
+fn aliases_missing_fdt() {
+    let dtb = include_bytes!("dtb/test.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+    assert!(fdt.aliases().is_none());
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn aliases_missing_model() {
+    let dtb = include_bytes!("dtb/test.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    assert!(tree.aliases().is_none());
+}
+
+fn check_aliases<'a, T: Tree<'a>>(tree: T) {
+    let aliases = tree.aliases().expect("/aliases should exist");
+    assert_eq!(aliases.name(), "aliases");
+    assert_eq!(aliases.get("serial0"), Ok(Some("/soc/serial@1000")));
+    assert_eq!(aliases.get("dangling"), Ok(Some("/does/not/exist")));
+    assert_eq!(aliases.get("invalid"), Err(PropertyError::InvalidString));
+    assert_eq!(aliases.get("missing"), Ok(None));
+
+    let entries: Vec<_> = aliases.iter().collect();
+    assert_eq!(
+        entries,
+        vec![
+            ("serial0", Ok("/soc/serial@1000")),
+            ("dangling", Ok("/does/not/exist")),
+            ("invalid", Err(PropertyError::InvalidString)),
+        ]
+    );
 }

@@ -8,6 +8,7 @@
 
 //! Standard nodes and properties.
 
+mod aliases;
 mod chosen;
 mod cpus;
 mod memory;
@@ -15,6 +16,7 @@ mod ranges;
 mod reg;
 mod status;
 
+pub use self::aliases::Aliases;
 pub use self::chosen::Chosen;
 pub use self::cpus::{Cpu, Cpus};
 pub use self::memory::{InitialMappedArea, Memory, ReservedMemory};
@@ -72,6 +74,13 @@ pub trait TreeStandard<'a>: Tree<'a> {
     fn chosen(self) -> Option<Chosen<Self::Node>> {
         let node = self.find_node("/chosen")?;
         Some(Chosen::new(node))
+    }
+
+    /// Returns the `/aliases` node, if it exists.
+    #[must_use]
+    fn aliases(self) -> Option<Aliases<Self::Node>> {
+        let node = self.find_node("/aliases")?;
+        Some(Aliases::new(node))
     }
 }
 
