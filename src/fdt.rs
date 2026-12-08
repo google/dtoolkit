@@ -486,6 +486,47 @@ impl<'a> Fdt<'a> {
         unsafe { Self::from_raw_with_options(data, FdtOptions::new()) }
     }
 
+    /// Validates only the 40-byte FDT header at `data` and returns its
+    /// `totalsize` in bytes without walking the rest of the blob.
+    ///
+    /// # Safety
+    ///
+    /// If `data` is non-null, it must be valid for reading at least 8 bytes
+    /// (`magic` and `totalsize`), and if the magic is valid and
+    /// `40 <= totalsize <= isize::MAX`, at least 40 bytes (`FdtHeader`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtErrorKind::NullPointer`] if `data` is null, or
+    /// [`FdtErrorKind::InvalidLength`], [`FdtErrorKind::InvalidMagic`],
+    /// [`FdtErrorKind::UnsupportedVersion`], or [`FdtErrorKind::InvalidHeader`]
+    /// if the header is invalid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dtoolkit::fdt::Fdt;
+    /// # let dtb = include_bytes!("../tests/dtb/test.dtb");
+    /// let size = unsafe { Fdt::totalsize_from_raw(dtb.as_ptr()).unwrap() };
+    /// assert_eq!(size, dtb.len());
+    /// ```
+    #[expect(
+        unsafe_code,
+        reason = "Probing an FDT header from a raw pointer is needed in firmware before mapping \
+        or sizing the full blob."
+    )]
+    pub unsafe fn totalsize_from_raw(data: *const u8) -> Result<usize, FdtParseError> {
+        // SAFETY: Caller guarantees an 8-byte readable prefix when `data` is
+        // non-null.
+        let size = unsafe { Self::raw_totalsize(data, usize::MAX)? };
+        // SAFETY: `raw_totalsize` verified `data` is non-null, magic matches,
+        // and `40 <= size <= isize::MAX`. Caller guarantees 40 readable header
+        // bytes.
+        let header = unsafe { ptr::read_unaligned(data.cast::<FdtHeader>()) };
+        Self::validate_header_fields(&header, size, usize::MAX)?;
+        Ok(size)
+    }
+
     /// Reads and validates the 8-byte `(magic, totalsize)` prefix at `data`.
     ///
     /// # Safety
@@ -1270,6 +1311,104 @@ mod tests {
         let err =
             unsafe { Fdt::from_raw_with_options(ptr::null(), FdtOptions::new()) }.unwrap_err();
         assert_eq!(err, FdtParseError::new(FdtErrorKind::NullPointer, 0));
+    }
+
+    #[test]
+    #[expect(
+        unsafe_code,
+        reason = "Testing null pointer handling in totalsize_from_raw"
+    )]
+    fn totalsize_from_raw_rejects_null_pointer() {
+        // SAFETY: null pointers are rejected before any dereference.
+        let err = unsafe { Fdt::totalsize_from_raw(ptr::null()) }.unwrap_err();
+        assert_eq!(err, FdtParseError::new(FdtErrorKind::NullPointer, 0));
+    }
+
+    #[test]
+    #[expect(unsafe_code, reason = "Testing totalsize_from_raw header-only read")]
+    fn totalsize_from_raw_reads_header_only() {
+        let header_only = &FDT_HEADER_OK[..size_of::<FdtHeader>()];
+        // SAFETY: `header_only` holds 40 initialized header bytes.
+        let size = unsafe { Fdt::totalsize_from_raw(header_only.as_ptr()) }.unwrap();
+        assert_eq!(size, FDT_HEADER_OK.len());
+    }
+
+    #[test]
+    #[expect(unsafe_code, reason = "Testing totalsize_from_raw invalid magic check")]
+    fn totalsize_from_raw_rejects_invalid_magic() {
+        let bad_magic = [0u8; 2 * FDT_TAGSIZE];
+        // SAFETY: `bad_magic` holds 8 initialized bytes with invalid magic.
+        let err = unsafe { Fdt::totalsize_from_raw(bad_magic.as_ptr()) }.unwrap_err();
+        assert_eq!(
+            err,
+            FdtParseError::new(FdtErrorKind::InvalidMagic, offset_of!(FdtHeader, magic))
+        );
+    }
+
+    #[test]
+    #[expect(
+        unsafe_code,
+        reason = "Testing totalsize_from_raw header version check"
+    )]
+    fn totalsize_from_raw_rejects_unsupported_version() {
+        let mut header = [0u8; size_of::<FdtHeader>()];
+        header.copy_from_slice(&FDT_HEADER_OK[..size_of::<FdtHeader>()]);
+        header[offset_of!(FdtHeader, version)..offset_of!(FdtHeader, version) + FDT_TAGSIZE]
+            .copy_from_slice(&16u32.to_be_bytes());
+        // SAFETY: `header` holds 40 initialized header bytes.
+        let err = unsafe { Fdt::totalsize_from_raw(header.as_ptr()) }.unwrap_err();
+        assert_eq!(
+            err,
+            FdtParseError::new(
+                FdtErrorKind::UnsupportedVersion(16),
+                offset_of!(FdtHeader, version),
+            )
+        );
+    }
+
+    #[test]
+    #[expect(
+        unsafe_code,
+        reason = "Testing totalsize_from_raw small totalsize check"
+    )]
+    fn totalsize_from_raw_rejects_small_totalsize() {
+        let mut prefix = [0u8; 2 * FDT_TAGSIZE];
+        prefix[..FDT_TAGSIZE].copy_from_slice(&FDT_MAGIC.to_be_bytes());
+        let small_size = u32::try_from(size_of::<FdtHeader>() - 1).unwrap();
+        prefix[FDT_TAGSIZE..].copy_from_slice(&small_size.to_be_bytes());
+        // SAFETY: `prefix` holds 8 initialized bytes with valid magic and a
+        // below-minimum `totalsize`.
+        let err = unsafe { Fdt::totalsize_from_raw(prefix.as_ptr()) }.unwrap_err();
+        assert_eq!(
+            err,
+            FdtParseError::new(
+                FdtErrorKind::InvalidLength,
+                offset_of!(FdtHeader, totalsize)
+            )
+        );
+    }
+
+    #[test]
+    #[expect(
+        unsafe_code,
+        reason = "Testing totalsize_from_raw invalid header field check"
+    )]
+    fn totalsize_from_raw_rejects_invalid_header() {
+        let mut header = [0u8; size_of::<FdtHeader>()];
+        header.copy_from_slice(&FDT_HEADER_OK[..size_of::<FdtHeader>()]);
+        let out_of_bounds_struct = u32::try_from(FDT_HEADER_OK.len() + FDT_TAGSIZE).unwrap();
+        header[offset_of!(FdtHeader, off_dt_struct)
+            ..offset_of!(FdtHeader, off_dt_struct) + FDT_TAGSIZE]
+            .copy_from_slice(&out_of_bounds_struct.to_be_bytes());
+        // SAFETY: `header` holds 40 initialized header bytes.
+        let err = unsafe { Fdt::totalsize_from_raw(header.as_ptr()) }.unwrap_err();
+        assert_eq!(
+            err,
+            FdtParseError::new(
+                FdtErrorKind::InvalidHeader("struct offset out of bounds"),
+                offset_of!(FdtHeader, off_dt_struct),
+            )
+        );
     }
 
     /// Builds an FDT blob for the memory reservation tests below.
