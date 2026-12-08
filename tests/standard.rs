@@ -11,7 +11,7 @@ use dtoolkit::fdt::{Fdt, FdtOptions};
 use dtoolkit::fdt_mut::FdtMut;
 #[cfg(feature = "write")]
 use dtoolkit::model::DeviceTree;
-use dtoolkit::standard::{NodeStandard, TreeStandard};
+use dtoolkit::standard::{AddressSpaceProperties, NodeStandard, TreeStandard};
 use dtoolkit::{Node, Tree};
 
 #[test]
@@ -457,6 +457,21 @@ fn check_find_node_by_phandle_deep_tree<'a, T: Tree<'a>>(tree: T) {
     assert_eq!(leaf.name(), format!("n{}", DEEP_PHANDLE_TREE_DEPTH - 1));
 }
 
+#[test]
+fn fdt_find_node_by_phandle_deep_node_parent_address_space() {
+    let dtb = build_deep_phandle_dtb();
+    let fdt = Fdt::with_options(&dtb, FdtOptions::new().max_depth(128)).unwrap();
+    let leaf = fdt.find_node_by_phandle(DEEP_PHANDLE_VALUE).unwrap();
+    assert_eq!(leaf.name(), format!("n{}", DEEP_PHANDLE_TREE_DEPTH - 1));
+    assert_eq!(
+        leaf.parent_address_space(),
+        AddressSpaceProperties {
+            address_cells: 1,
+            size_cells: 0,
+        }
+    );
+}
+
 fn with_phandle_fdt(check: impl FnOnce(Fdt<'_>)) {
     let dtb = build_phandle_dtb();
     let fdt = Fdt::new(&dtb).unwrap();
@@ -478,6 +493,10 @@ fn build_deep_phandle_dtb() -> Vec<u8> {
         let mut parent = fdt_mut.find_node_mut(&path).unwrap();
         let name = format!("n{level}");
         let mut child = parent.add_child(&name).unwrap();
+        if level == DEEP_PHANDLE_TREE_DEPTH - 2 {
+            child.add_property("#address-cells", 1u32).unwrap();
+            child.add_property("#size-cells", 0u32).unwrap();
+        }
         if level == DEEP_PHANDLE_TREE_DEPTH - 1 {
             child.add_property("phandle", DEEP_PHANDLE_VALUE).unwrap();
         }

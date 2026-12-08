@@ -40,7 +40,8 @@ pub use self::property::FdtProperty;
 use self::raw::{RawSubtreeCursor, RawSubtreeEvent};
 use crate::error::{FdtErrorKind, FdtParseError};
 use crate::memreserve::{MemoryReservation, RawMemoryReservation};
-use crate::{Node, Tree};
+use crate::standard::is_valid_phandle;
+use crate::{FromPropertyValue, Node, Tree};
 
 /// Version of the FDT specification supported by this library.
 pub(crate) const FDT_VERSION: u32 = 17;
@@ -272,6 +273,10 @@ impl<'a> Tree<'a> for Fdt<'a> {
 
     fn root(self) -> FdtNode<'a> {
         FdtNode::new(self, self.header().off_dt_struct())
+    }
+
+    fn find_node_by_phandle_impl(self, phandle: u32) -> Option<FdtNode<'a>> {
+        Self::find_node_by_phandle(self, phandle)
     }
 }
 
@@ -806,6 +811,61 @@ impl<'a> Fdt<'a> {
                 .last()?;
             current = child;
         }
+    }
+
+    /// Finds the first node in the tree with the given `phandle` (or legacy
+    /// `linux,phandle`) value.
+    ///
+    /// Reserved phandle values `0` and `u32::MAX` always return `None`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`Fdt`] structure was constructed using an `*_unchecked`
+    /// constructor and the FDT is not valid.
+    #[must_use]
+    pub fn find_node_by_phandle(self, phandle: u32) -> Option<FdtNode<'a>> {
+        if !is_valid_phandle(phandle) {
+            return None;
+        }
+
+        let off_dt_struct = self.header().off_dt_struct() as usize;
+        let mut cursor = RawSubtreeCursor::new(self.root().offset);
+        let mut current_offset = None;
+        let mut std_ph = None;
+        let mut legacy_ph = None;
+
+        while let Some((event, _)) = cursor.next_event(self).expect("Fdt should be valid") {
+            match event {
+                RawSubtreeEvent::BeginNode(node) => {
+                    if let Some(prev) = current_offset
+                        && std_ph.or(legacy_ph).flatten() == Some(phandle)
+                    {
+                        return self.node_at_offset(prev - off_dt_struct);
+                    }
+                    current_offset = Some(node.offset());
+                    std_ph = None;
+                    legacy_ph = None;
+                }
+                RawSubtreeEvent::Property(prop) => match prop.name(self) {
+                    "phandle" if std_ph.is_none() => {
+                        std_ph = Some(u32::from_property_value(prop.value(self)).ok());
+                    }
+                    "linux,phandle" if legacy_ph.is_none() => {
+                        legacy_ph = Some(u32::from_property_value(prop.value(self)).ok());
+                    }
+                    _ => {}
+                },
+                RawSubtreeEvent::EndNode => {
+                    if let Some(prev) = current_offset.take()
+                        && std_ph.or(legacy_ph).flatten() == Some(phandle)
+                    {
+                        return self.node_at_offset(prev - off_dt_struct);
+                    }
+                }
+            }
+        }
+
+        None
     }
 
     /// Returns an iterator over the events in the structure block of the
