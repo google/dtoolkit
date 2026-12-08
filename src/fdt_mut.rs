@@ -246,7 +246,8 @@ impl<B: FdtBuffer> FdtMut<B> {
     /// `index` is out of bounds.
     ///
     /// Does not move `dt_struct`; the freed entry becomes padding before it
-    /// that subsequent [`Self::add_memory_reservation`] calls can reuse.
+    /// that subsequent [`Self::add_memory_reservation`] calls can reuse or
+    /// [`Self::compact`] can reclaim.
     ///
     /// # Panics
     ///
@@ -471,11 +472,11 @@ impl<B: FdtBuffer> FdtMut<B> {
         Ok(())
     }
 
-    /// Compacts the device tree by removing all NOP tags.
+    /// Compacts the device tree.
     ///
-    /// This method shifts the structure block to overwrite NOP tags, shifts the
-    /// strings block to start immediately after the compacted structure block,
-    /// and truncates the underlying buffer to the new total size.
+    /// This removes all NOP tags, shifts `dt_struct` and `dt_strings` to
+    /// reclaim any padding, and truncates the underlying buffer to the new
+    /// total size.
     ///
     /// If there is any data stored in the free space after the strings block,
     /// it will be lost.
@@ -511,9 +512,10 @@ impl<B: FdtBuffer> FdtMut<B> {
         let off_dt_strings = header.off_dt_strings() as usize;
         let size_dt_strings = header.size_dt_strings() as usize;
 
+        let new_off_dt_struct = self.mem_rsvmap_terminator_offset() + MEMRSV_ENTRY_SIZE;
         let struct_end = off_dt_struct + size_dt_struct;
         let mut cursor = RawCursor::new(off_dt_struct_u32);
-        let mut write_offset = off_dt_struct;
+        let mut write_offset = new_off_dt_struct;
         let mut run_start = off_dt_struct;
 
         while cursor.offset() < struct_end {
@@ -539,12 +541,8 @@ impl<B: FdtBuffer> FdtMut<B> {
         }
         self.copy_compacted_run(run_start, cursor.offset(), &mut write_offset);
 
-        let new_size_dt_struct = write_offset - off_dt_struct;
-        let bytes_saved = size_dt_struct
-            .checked_sub(new_size_dt_struct)
-            .expect("compacted struct block should not exceed size_dt_struct");
-
-        if bytes_saved == 0 {
+        let new_size_dt_struct = write_offset - new_off_dt_struct;
+        if new_off_dt_struct == off_dt_struct && new_size_dt_struct == size_dt_struct {
             return;
         }
 
@@ -558,6 +556,9 @@ impl<B: FdtBuffer> FdtMut<B> {
 
         // Update header
         let header = self.header_mut();
+        header
+            .off_dt_struct
+            .set(u32::try_from(new_off_dt_struct).expect("struct offset should fit in u32"));
         header
             .size_dt_struct
             .set(u32::try_from(new_size_dt_struct).expect("struct size should fit in u32"));
