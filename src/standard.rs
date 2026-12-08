@@ -124,13 +124,17 @@ pub trait NodeStandard<'a>: Node<'a> {
         }
     }
 
-    /// Returns the value of the standard `phandle` property.
+    /// Returns the value of the standard `phandle` property, falling back to
+    /// the legacy `linux,phandle` property if `phandle` is absent.
     ///
     /// # Errors
     ///
     /// Returns an error if the value isn't a valid u32.
     fn phandle(self) -> Result<Option<u32>, PropertyError> {
-        if let Some(property) = self.property("phandle") {
+        if let Some(property) = self
+            .property("phandle")
+            .or_else(|| self.property("linux,phandle"))
+        {
             Ok(Some(property.value_as::<u32>()?))
         } else {
             Ok(None)

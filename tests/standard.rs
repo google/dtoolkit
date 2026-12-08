@@ -6,7 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use dtoolkit::error::PropertyError;
 use dtoolkit::fdt::Fdt;
+use dtoolkit::fdt_mut::FdtMut;
 #[cfg(feature = "write")]
 use dtoolkit::model::DeviceTree;
 use dtoolkit::standard::{NodeStandard, TreeStandard};
@@ -255,4 +257,104 @@ fn node_standard<'a, T: Tree<'a>>(tree: T) {
     assert!(!l2.is_compatible("arm,cortex-a9"));
     assert!(l2.compatible().is_none());
     assert_eq!(l2.model().expect("model should be valid"), None);
+}
+
+#[test]
+fn phandle_prefers_standard_over_legacy_fdt() {
+    with_phandle_fdt(|tree| check_phandle_prefers_standard_over_legacy(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn phandle_prefers_standard_over_legacy_model() {
+    with_phandle_model(|tree| check_phandle_prefers_standard_over_legacy(tree));
+}
+
+fn check_phandle_prefers_standard_over_legacy<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(tree.find_node("/both").unwrap().phandle(), Ok(Some(10)));
+}
+
+#[test]
+fn phandle_prefers_standard_regardless_of_property_order_fdt() {
+    with_phandle_fdt(|tree| check_phandle_prefers_standard_regardless_of_property_order(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn phandle_prefers_standard_regardless_of_property_order_model() {
+    with_phandle_model(|tree| check_phandle_prefers_standard_regardless_of_property_order(tree));
+}
+
+fn check_phandle_prefers_standard_regardless_of_property_order<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(tree.find_node("/rev-both").unwrap().phandle(), Ok(Some(12)));
+}
+
+#[test]
+fn phandle_falls_back_to_legacy_fdt() {
+    with_phandle_fdt(|tree| check_phandle_falls_back_to_legacy(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn phandle_falls_back_to_legacy_model() {
+    with_phandle_model(|tree| check_phandle_falls_back_to_legacy(tree));
+}
+
+fn check_phandle_falls_back_to_legacy<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(tree.find_node("/legacy").unwrap().phandle(), Ok(Some(20)));
+}
+
+#[test]
+fn phandle_malformed_does_not_fall_back_fdt() {
+    with_phandle_fdt(|tree| check_phandle_malformed_does_not_fall_back(tree));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn phandle_malformed_does_not_fall_back_model() {
+    with_phandle_model(|tree| check_phandle_malformed_does_not_fall_back(tree));
+}
+
+fn check_phandle_malformed_does_not_fall_back<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(
+        tree.find_node("/malformed").unwrap().phandle(),
+        Err(PropertyError::InvalidLength)
+    );
+}
+
+fn with_phandle_fdt(check: impl FnOnce(Fdt<'_>)) {
+    let dtb = build_phandle_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    check(fdt);
+}
+
+#[cfg(feature = "write")]
+fn with_phandle_model(check: impl FnOnce(&DeviceTree)) {
+    let dtb = build_phandle_dtb();
+    let fdt = Fdt::new(&dtb).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    check(&tree);
+}
+
+fn build_phandle_dtb() -> Vec<u8> {
+    let mut fdt = FdtMut::create([0u8; 1024]).unwrap();
+    {
+        let mut root = fdt.root_mut();
+
+        let mut both = root.add_child("both").unwrap();
+        both.add_property("phandle", 10u32).unwrap();
+        both.add_property("linux,phandle", 11u32).unwrap();
+
+        let mut rev = root.add_child("rev-both").unwrap();
+        rev.add_property("linux,phandle", 13u32).unwrap();
+        rev.add_property("phandle", 12u32).unwrap();
+
+        let mut legacy = root.add_child("legacy").unwrap();
+        legacy.add_property("linux,phandle", 20u32).unwrap();
+
+        let mut malformed = root.add_child("malformed").unwrap();
+        malformed.add_property("phandle", [1u8, 2]).unwrap();
+        malformed.add_property("linux,phandle", 25u32).unwrap();
+    }
+    fdt.as_read_only().data().to_vec()
 }
