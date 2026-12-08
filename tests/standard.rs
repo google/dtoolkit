@@ -315,3 +315,52 @@ fn check_aliases<'a, T: Tree<'a>>(tree: T) {
         ]
     );
 }
+
+#[test]
+fn resolve_alias_fdt() {
+    let dtb = include_bytes!("dtb/test_aliases.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+    check_resolve_alias(fdt);
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn resolve_alias_model() {
+    let dtb = include_bytes!("dtb/test_aliases.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    check_resolve_alias(&tree);
+}
+
+fn check_resolve_alias<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(tree.resolve_alias("serial0"), Some("/soc/serial@1000"));
+    assert_eq!(tree.resolve_alias("dangling"), Some("/does/not/exist"));
+    assert_eq!(tree.resolve_alias("invalid"), None);
+    assert_eq!(tree.resolve_alias("missing"), None);
+}
+
+#[test]
+fn find_node_by_alias_fdt() {
+    let dtb = include_bytes!("dtb/test_aliases.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+    check_find_node_by_alias(fdt);
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn find_node_by_alias_model() {
+    let dtb = include_bytes!("dtb/test_aliases.dtb");
+    let fdt = Fdt::new(dtb).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    check_find_node_by_alias(&tree);
+}
+
+fn check_find_node_by_alias<'a, T: Tree<'a>>(tree: T) {
+    assert_eq!(
+        tree.find_node_by_alias("serial0").unwrap().name(),
+        "serial@1000"
+    );
+    assert!(tree.find_node_by_alias("dangling").is_none());
+    assert!(tree.find_node_by_alias("invalid").is_none());
+    assert!(tree.find_node_by_alias("missing").is_none());
+}

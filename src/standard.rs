@@ -82,6 +82,19 @@ pub trait TreeStandard<'a>: Tree<'a> {
         let node = self.find_node("/aliases")?;
         Some(Aliases::new(node))
     }
+
+    /// Resolves `alias` in `/aliases` to its target path, if present and valid.
+    #[must_use]
+    fn resolve_alias(self, alias: &str) -> Option<&'a str> {
+        self.aliases()?.get(alias).ok().flatten()
+    }
+
+    /// Resolves `alias` in `/aliases` and looks up the target node by path.
+    #[must_use]
+    fn find_node_by_alias(self, alias: &str) -> Option<Self::Node> {
+        let path = self.resolve_alias(alias)?;
+        self.find_node(path)
+    }
 }
 
 impl<'a, T: Tree<'a>> TreeStandard<'a> for T {}
