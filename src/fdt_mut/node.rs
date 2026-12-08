@@ -66,6 +66,40 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         }
     }
 
+    /// Returns a [`PropertyEntry`] for in-place inspection, modification, or
+    /// insertion of property `name` in a single scan.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtMut};
+    /// use dtoolkit::{Node, Property};
+    ///
+    /// let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// root.property_entry("model").or_insert("default").unwrap();
+    /// root.property_entry("model").or_insert("ignored").unwrap();
+    /// assert_eq!(
+    ///     root.property("model").unwrap().value_as::<&str>(),
+    ///     Ok("default")
+    /// );
+    /// ```
+    pub fn property_entry<'n>(&mut self, name: &'n str) -> PropertyEntry<'_, 'n, B> {
+        match self.find_raw_property(name) {
+            PropSearch::Found(raw) => PropertyEntry::Occupied(FdtPropertyMut::new(self.data, raw)),
+            PropSearch::End(cursor) => PropertyEntry::Vacant(VacantPropertyEntry {
+                data: self.data,
+                insert_offset: cursor.offset_u32(),
+                name,
+            }),
+        }
+    }
+
     /// Returns a mutable child node by its name (matching the rules of
     /// [`Node::child`]).
     ///
@@ -118,47 +152,10 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         name: &str,
         value: T,
     ) -> Result<FdtPropertyMut<'_, B>, FdtMutError> {
-        if !crate::validate::is_valid_property_name(name, false) {
-            return Err(FdtMutError::InvalidPropertyName);
+        match self.property_entry(name) {
+            PropertyEntry::Occupied(_) => Err(FdtMutError::DuplicateProperty),
+            PropertyEntry::Vacant(entry) => entry.insert(value),
         }
-        let PropSearch::End(cursor) = self.find_raw_property(name) else {
-            return Err(FdtMutError::DuplicateProperty);
-        };
-        let insert_offset = cursor.offset();
-
-        let val_len = value.property_value_len();
-        let padded_val_len_u64 = (val_len as u64)
-            .checked_next_multiple_of(FDT_TAGSIZE as u64)
-            .unwrap_or(u64::MAX);
-        let required_space =
-            padded_val_len_u64.saturating_add(size_of::<FdtPropertyHeader>() as u64);
-
-        let nameoff = self
-            .data
-            .insert_dt_struct_and_string(insert_offset, required_space, name)?;
-        let padded_val_len = Fdt::align_tag_offset(val_len);
-
-        let val_len_u32 = u32::try_from(val_len).expect("len fits in u32");
-        let raw = RawProperty::new(
-            self.data.as_read_only(),
-            cursor.offset_u32(),
-            nameoff,
-            val_len_u32,
-        )
-        .expect("buffer was resized to fit property");
-        let data = self.data.data_mut();
-        let header = FdtPropertyHeader::new(val_len_u32, nameoff);
-        data[insert_offset..insert_offset + size_of::<FdtPropertyHeader>()]
-            .copy_from_slice(header.as_bytes());
-
-        self.data.write_property_value_with_padding(
-            &value,
-            val_len,
-            padded_val_len,
-            raw.value_offset(),
-        );
-
-        Ok(FdtPropertyMut::new(self.data, raw))
     }
 
     /// Removes a property from this node by its name.
@@ -405,6 +402,214 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
 impl<B: FdtBuffer> Display for FdtNodeMut<'_, B> {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), fmt::Error> {
         write!(f, "{}", self.as_read_only())
+    }
+}
+
+/// A view into a single property in an [`FdtNodeMut`], which may either be
+/// occupied or vacant.
+///
+/// Returned by [`FdtNodeMut::property_entry`].
+#[derive(Debug)]
+pub enum PropertyEntry<'a, 'n, B: FdtBuffer> {
+    /// An existing property.
+    Occupied(FdtPropertyMut<'a, B>),
+    /// A vacant property slot.
+    Vacant(VacantPropertyEntry<'a, 'n, B>),
+}
+
+impl<'a, B: FdtBuffer> PropertyEntry<'a, '_, B> {
+    /// Returns the name of this property entry.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Occupied(prop) => prop.as_read_only().name,
+            Self::Vacant(entry) => entry.name(),
+        }
+    }
+
+    /// Ensures the property exists by inserting `default` if vacant, and
+    /// returns a mutable handle to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] or [`FdtMutError::Resize`]
+    /// if vacant and insertion fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn or_insert<T: ToPropertyValue>(
+        self,
+        default: T,
+    ) -> Result<FdtPropertyMut<'a, B>, FdtMutError> {
+        match self {
+            Self::Occupied(prop) => Ok(prop),
+            Self::Vacant(entry) => entry.insert(default),
+        }
+    }
+
+    /// Ensures the property exists by inserting the result of `default` if
+    /// vacant, and returns a mutable handle to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] or [`FdtMutError::Resize`]
+    /// if vacant and insertion fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn or_insert_with<T: ToPropertyValue, F: FnOnce() -> T>(
+        self,
+        default: F,
+    ) -> Result<FdtPropertyMut<'a, B>, FdtMutError> {
+        match self {
+            Self::Occupied(prop) => Ok(prop),
+            Self::Vacant(entry) => entry.insert(default()),
+        }
+    }
+
+    /// Ensures the property exists by inserting a zero-initialized `len`-byte
+    /// property if vacant, and returns a mutable handle to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] or [`FdtMutError::Resize`]
+    /// if vacant and insertion fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn or_insert_placeholder(self, len: usize) -> Result<FdtPropertyMut<'a, B>, FdtMutError> {
+        match self {
+            Self::Occupied(prop) => Ok(prop),
+            Self::Vacant(entry) => entry.insert_placeholder(len),
+        }
+    }
+
+    /// Sets the value of the entry, updating an existing property or inserting
+    /// a new one, and returns a mutable handle to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] if vacant and the name is
+    /// invalid, or [`FdtMutError::Resize`] if resizing fails or exceeds
+    /// `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn insert_entry<T: ToPropertyValue>(
+        self,
+        value: T,
+    ) -> Result<FdtPropertyMut<'a, B>, FdtMutError> {
+        match self {
+            Self::Occupied(mut prop) => {
+                prop.set_value(value)?;
+                Ok(prop)
+            }
+            Self::Vacant(entry) => entry.insert(value),
+        }
+    }
+}
+
+/// A view into a vacant property slot in an [`FdtNodeMut`].
+///
+/// Part of [`PropertyEntry`].
+#[derive(Debug)]
+pub struct VacantPropertyEntry<'a, 'n, B: FdtBuffer> {
+    data: &'a mut FdtMut<B>,
+    insert_offset: u32,
+    name: &'n str,
+}
+
+impl<'a, 'n, B: FdtBuffer> VacantPropertyEntry<'a, 'n, B> {
+    /// Returns the name of the property to be inserted.
+    #[must_use]
+    pub const fn name(&self) -> &'n str {
+        self.name
+    }
+
+    /// Inserts the property with `value` and returns a mutable handle to it.
+    ///
+    /// Leaves the FDT unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] if the name is invalid, or
+    /// [`FdtMutError::Resize`] if resizing fails or exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn insert<T: ToPropertyValue>(
+        mut self,
+        value: T,
+    ) -> Result<FdtPropertyMut<'a, B>, FdtMutError> {
+        let val_len = value.property_value_len();
+        let (raw, padded_val_len) = self.insert_raw(val_len)?;
+        self.data.write_property_value_with_padding(
+            &value,
+            val_len,
+            padded_val_len,
+            raw.value_offset(),
+        );
+        Ok(FdtPropertyMut::new(self.data, raw))
+    }
+
+    /// Inserts a zero-initialized property of `len` bytes and returns a mutable
+    /// handle to it.
+    ///
+    /// Leaves the FDT unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] if the name is invalid, or
+    /// [`FdtMutError::Resize`] if resizing fails or exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn insert_placeholder(mut self, len: usize) -> Result<FdtPropertyMut<'a, B>, FdtMutError> {
+        let (raw, padded_val_len) = self.insert_raw(len)?;
+        let value_offset = raw.value_offset();
+        self.data.data_mut()[value_offset..value_offset + padded_val_len].fill(0);
+        Ok(FdtPropertyMut::new(self.data, raw))
+    }
+
+    fn insert_raw(&mut self, val_len: usize) -> Result<(RawProperty, usize), FdtMutError> {
+        if !crate::validate::is_valid_property_name(self.name, false) {
+            return Err(FdtMutError::InvalidPropertyName);
+        }
+        let insert_offset = self.insert_offset as usize;
+        let padded_val_len_u64 = (val_len as u64)
+            .checked_next_multiple_of(FDT_TAGSIZE as u64)
+            .unwrap_or(u64::MAX);
+        let required_space =
+            padded_val_len_u64.saturating_add(size_of::<FdtPropertyHeader>() as u64);
+
+        let nameoff =
+            self.data
+                .insert_dt_struct_and_string(insert_offset, required_space, self.name)?;
+        let padded_val_len = Fdt::align_tag_offset(val_len);
+        let val_len_u32 = u32::try_from(val_len).expect("len fits in u32");
+        let raw = RawProperty::new(
+            self.data.as_read_only(),
+            self.insert_offset,
+            nameoff,
+            val_len_u32,
+        )
+        .expect("buffer was resized to fit property");
+        let header = FdtPropertyHeader::new(val_len_u32, nameoff);
+        self.data.data_mut()[insert_offset..insert_offset + size_of::<FdtPropertyHeader>()]
+            .copy_from_slice(header.as_bytes());
+        Ok((raw, padded_val_len))
     }
 }
 

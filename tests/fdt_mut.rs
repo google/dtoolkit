@@ -8,7 +8,7 @@
 
 use dtoolkit::error::{BufferError, FdtErrorKind, FdtMutError};
 use dtoolkit::fdt::{Fdt, FdtOptions};
-use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtBuffer, FdtMut};
+use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtBuffer, FdtMut, PropertyEntry};
 use dtoolkit::standard::AddressSpaceProperties;
 use dtoolkit::{Node, Property, ToPropertyValue, Tree};
 #[cfg(feature = "alloc")]
@@ -1473,6 +1473,185 @@ fn property_resize_out_of_space_preserves_blob() {
 
     assert!(matches!(
         prop.resize(128),
+        Err(FdtMutError::Resize(BufferError::OutOfSpace { .. }))
+    ));
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn property_entry_occupied_reads_and_modifies() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_props.dtb")).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let entry = node.property_entry("str-prop");
+    assert_eq!(entry.name(), "str-prop");
+    let PropertyEntry::Occupied(mut prop) = entry else {
+        panic!("expected occupied entry");
+    };
+    prop.set_value("updated").unwrap();
+    assert_eq!(prop.as_read_only().value_as::<&str>(), Ok("updated"));
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_entry_vacant_inserts() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let entry = node.property_entry("new-prop");
+    assert_eq!(entry.name(), "new-prop");
+    let PropertyEntry::Vacant(vacant) = entry else {
+        panic!("expected vacant entry");
+    };
+    assert_eq!(vacant.name(), "new-prop");
+    let prop = vacant.insert(0x42u32).unwrap();
+    assert_eq!(prop.as_read_only().value_as::<u32>(), Ok(0x42));
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_entry_vacant_inserts_placeholder() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let PropertyEntry::Vacant(vacant) = node.property_entry("rng-seed") else {
+        panic!("expected vacant entry");
+    };
+    let mut prop = vacant.insert_placeholder(6).unwrap();
+    assert_eq!(prop.as_read_only().value(), &[0; 6]);
+    prop.value_mut().copy_from_slice(b"abcdef");
+    assert_eq!(prop.as_read_only().value(), b"abcdef");
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_entry_or_insert_preserves_existing() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_props.dtb")).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let prop = node
+        .property_entry("str-prop")
+        .or_insert("ignored")
+        .unwrap();
+    assert_eq!(prop.as_read_only().value_as::<&str>(), Ok("hello world"));
+}
+
+#[test]
+fn property_entry_or_insert_inserts_when_vacant() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let prop = node.property_entry("added").or_insert("default").unwrap();
+    assert_eq!(prop.as_read_only().value_as::<&str>(), Ok("default"));
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_entry_or_insert_with_skips_closure_when_occupied() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_props.dtb")).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let existing = node
+        .property_entry("str-prop")
+        .or_insert_with(|| -> &str { panic!("closure should not run for occupied entry") })
+        .unwrap();
+    assert_eq!(
+        existing.as_read_only().value_as::<&str>(),
+        Ok("hello world")
+    );
+}
+
+#[test]
+fn property_entry_or_insert_with_inserts_when_vacant() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let inserted = node
+        .property_entry("lazy")
+        .or_insert_with(|| 0x1234u32)
+        .unwrap();
+    assert_eq!(inserted.as_read_only().value_as::<u32>(), Ok(0x1234));
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_entry_or_insert_placeholder_preserves_existing() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_props.dtb")).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let existing = node
+        .property_entry("str-prop")
+        .or_insert_placeholder(2)
+        .unwrap();
+    assert_eq!(
+        existing.as_read_only().value_as::<&str>(),
+        Ok("hello world")
+    );
+}
+
+#[test]
+fn property_entry_or_insert_placeholder_inserts_when_vacant() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let inserted = node
+        .property_entry("slot")
+        .or_insert_placeholder(5)
+        .unwrap();
+    assert_eq!(inserted.as_read_only().value(), &[0; 5]);
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_entry_insert_entry_overwrites_existing() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let prop = node
+        .property_entry("str-prop")
+        .insert_entry("longer replacement value")
+        .unwrap();
+    assert_eq!(
+        prop.as_read_only().value_as::<&str>(),
+        Ok("longer replacement value")
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_entry_insert_entry_inserts_when_vacant() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    let prop = node
+        .property_entry("new-prop")
+        .insert_entry(0x5678u32)
+        .unwrap();
+    assert_eq!(prop.as_read_only().value_as::<u32>(), Ok(0x5678));
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn property_entry_rejects_invalid_name() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    assert_eq!(
+        node.property_entry("bad name").or_insert(1u32).unwrap_err(),
+        FdtMutError::InvalidPropertyName
+    );
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn property_entry_out_of_space_preserves_blob() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    assert!(matches!(
+        node.property_entry("no-room").or_insert(1u32),
         Err(FdtMutError::Resize(BufferError::OutOfSpace { .. }))
     ));
     assert_eq!(fdt.as_read_only().data(), dtb);
