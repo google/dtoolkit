@@ -66,7 +66,13 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         }
     }
 
-    /// Returns a mutable child node by its name.
+    /// Returns a mutable child node by its name (matching the rules of
+    /// [`Node::child`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the FDT is not valid.
     ///
     /// # Examples
     ///
@@ -82,10 +88,7 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// assert_eq!(child.name(), "c");
     /// ```
     pub fn child_mut(&mut self, name: &str) -> Option<FdtNodeMut<'_, B>> {
-        let child = self
-            .as_read_only()
-            .children()
-            .find(|child| child.name() == name)?;
+        let child = self.as_read_only().child(name)?;
         Some(FdtNodeMut {
             offset: child.offset,
             parent_address_space: child.parent_address_space,
