@@ -144,13 +144,14 @@ impl DeviceTree {
         Tree::find_node(self, path)
     }
 
-    /// Finds a node by its path and returns a mutable reference to it.
+    /// Finds a node by its path and returns a mutable reference to it (matching
+    /// the rules of [`Tree::find_node`]).
     ///
     /// # Performance
     ///
-    /// This method traverses the device tree, but since child lookup is a
-    /// constant-time operation, performance is linear in the number of path
-    /// segments.
+    /// Linear in the number of path segments when all segments include unit
+    /// addresses; otherwise each segment without a unit-address is linear in
+    /// the number of children.
     ///
     /// # Examples
     ///
@@ -172,13 +173,7 @@ impl DeviceTree {
             return Some(current_node);
         }
         for component in path.split('/').filter(|s| !s.is_empty()) {
-            current_node = if component.contains('@') {
-                current_node.child_mut(component)?
-            } else {
-                current_node
-                    .children_mut()
-                    .find(|child| child.name_without_address() == component)?
-            };
+            current_node = current_node.child_mut(component)?;
         }
         Some(current_node)
     }
