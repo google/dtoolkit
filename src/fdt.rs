@@ -535,29 +535,7 @@ impl<'a> Fdt<'a> {
         }
 
         let header = self.header();
-
-        if header.magic() != FDT_MAGIC {
-            return Err(FdtParseError::new(
-                FdtErrorKind::InvalidMagic,
-                offset_of!(FdtHeader, magic),
-            ));
-        }
-        if !(header.last_comp_version()..=header.version()).contains(&FDT_VERSION) {
-            return Err(FdtParseError::new(
-                FdtErrorKind::UnsupportedVersion(header.version()),
-                offset_of!(FdtHeader, version),
-            ));
-        }
-
-        let totalsize = header.totalsize() as usize;
-        if totalsize != self.data.len() || totalsize > options.max_size {
-            return Err(FdtParseError::new(
-                FdtErrorKind::InvalidLength,
-                offset_of!(FdtHeader, totalsize),
-            ));
-        }
-
-        self.validate_header()?;
+        Self::validate_header_fields(header, self.data.len(), options.max_size)?;
         self.validate_mem_reservations()?;
 
         // Validate structure block
@@ -657,9 +635,31 @@ impl<'a> Fdt<'a> {
         Ok(cursor.offset())
     }
 
-    fn validate_header(self) -> Result<(), FdtParseError> {
-        let header = self.header();
-        let data = &self.data;
+    fn validate_header_fields(
+        header: &FdtHeader,
+        data_len: usize,
+        max_size: usize,
+    ) -> Result<(), FdtParseError> {
+        if header.magic() != FDT_MAGIC {
+            return Err(FdtParseError::new(
+                FdtErrorKind::InvalidMagic,
+                offset_of!(FdtHeader, magic),
+            ));
+        }
+        if !(header.last_comp_version()..=header.version()).contains(&FDT_VERSION) {
+            return Err(FdtParseError::new(
+                FdtErrorKind::UnsupportedVersion(header.version()),
+                offset_of!(FdtHeader, version),
+            ));
+        }
+
+        let totalsize = header.totalsize() as usize;
+        if totalsize != data_len || totalsize > max_size {
+            return Err(FdtParseError::new(
+                FdtErrorKind::InvalidLength,
+                offset_of!(FdtHeader, totalsize),
+            ));
+        }
 
         let off_mem_rsvmap = header.off_mem_rsvmap() as usize;
         let off_dt_struct = header.off_dt_struct() as usize;
@@ -686,7 +686,7 @@ impl<'a> Fdt<'a> {
             ));
         }
 
-        if off_dt_struct > data.len() {
+        if off_dt_struct > data_len {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("struct offset out of bounds"),
                 offset_of!(FdtHeader, off_dt_struct),
@@ -700,7 +700,7 @@ impl<'a> Fdt<'a> {
             ));
         }
 
-        if off_dt_strings > data.len() {
+        if off_dt_strings > data_len {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("strings offset out of bounds"),
                 offset_of!(FdtHeader, off_dt_strings),
@@ -709,13 +709,13 @@ impl<'a> Fdt<'a> {
 
         let size_dt_struct = header.size_dt_struct() as usize;
         let size_dt_strings = header.size_dt_strings() as usize;
-        if size_dt_struct > data.len() - off_dt_struct {
+        if size_dt_struct > data_len - off_dt_struct {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("struct block overflows"),
                 offset_of!(FdtHeader, size_dt_struct),
             ));
         }
-        if size_dt_strings > data.len() - off_dt_strings {
+        if size_dt_strings > data_len - off_dt_strings {
             return Err(FdtParseError::new(
                 FdtErrorKind::InvalidHeader("strings block overflows"),
                 offset_of!(FdtHeader, size_dt_strings),
