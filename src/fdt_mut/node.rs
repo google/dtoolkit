@@ -158,6 +158,46 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         }
     }
 
+    /// Sets property `name` to `value`, updating it in place if present or
+    /// inserting it otherwise.
+    ///
+    /// Convenience wrapper around
+    /// [`self.property_entry(name).insert_entry(value)`](PropertyEntry::insert_entry).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidPropertyName`] if `name` is not a valid
+    /// device tree property name, or [`FdtMutError::Resize`] if resizing fails
+    /// or exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtMut};
+    /// use dtoolkit::{Node, Property};
+    ///
+    /// let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// root.set_property("model", "a").unwrap();
+    /// root.set_property("model", "longer-model").unwrap();
+    /// assert_eq!(
+    ///     root.property("model").unwrap().value_as::<&str>(),
+    ///     Ok("longer-model")
+    /// );
+    /// ```
+    pub fn set_property<T: ToPropertyValue>(
+        &mut self,
+        name: &str,
+        value: T,
+    ) -> Result<FdtPropertyMut<'_, B>, FdtMutError> {
+        self.property_entry(name).insert_entry(value)
+    }
+
     /// Removes a property from this node by its name.
     ///
     /// This is a convenience method that finds a property by name and calls

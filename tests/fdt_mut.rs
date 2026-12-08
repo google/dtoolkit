@@ -1656,3 +1656,55 @@ fn property_entry_out_of_space_preserves_blob() {
     ));
     assert_eq!(fdt.as_read_only().data(), dtb);
 }
+
+#[test]
+fn set_property_updates_existing() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    node.set_property("str-prop", "updated-longer").unwrap();
+    assert_eq!(
+        node.property("str-prop").unwrap().value_as::<&str>(),
+        Ok("updated-longer")
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn set_property_inserts_missing() {
+    let mut fdt = test_props_fdt();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    node.set_property("added", 0x1234u32).unwrap();
+    assert_eq!(
+        node.property("added").unwrap().value_as::<u32>(),
+        Ok(0x1234)
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn set_property_rejects_invalid_name() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    assert_eq!(
+        node.set_property("bad name", 1u32).unwrap_err(),
+        FdtMutError::InvalidPropertyName
+    );
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn set_property_out_of_space_preserves_blob() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut node = fdt.find_node_mut("/test-props").unwrap();
+
+    assert!(matches!(
+        node.set_property("no-room", 1u32),
+        Err(FdtMutError::Resize(BufferError::OutOfSpace { .. }))
+    ));
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
