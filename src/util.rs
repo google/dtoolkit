@@ -9,6 +9,32 @@ pub(crate) fn name_without_address(name: &str) -> &str {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ChildNameQuery<'a> {
+    Exact(&'a str),
+    WithoutAddress(&'a str),
+}
+
+impl<'a> ChildNameQuery<'a> {
+    #[must_use]
+    pub(crate) fn new(name: &'a str) -> Self {
+        if name.contains('@') {
+            Self::Exact(name)
+        } else {
+            Self::WithoutAddress(name)
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) fn matches(self, child_name: &str) -> bool {
+        match self {
+            Self::Exact(name) => child_name == name,
+            Self::WithoutAddress(name) => name_without_address(child_name) == name,
+        }
+    }
+}
+
 macro_rules! impl_read_only_node_methods {
     (
         node = $node:ty,
