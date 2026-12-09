@@ -44,7 +44,7 @@ impl RawCursor {
 
     /// Constructs a cursor at the first child (or `FDT_END_NODE`) of the node
     /// at `parent_offset`.
-    fn node_children(fdt: Fdt<'_>, parent_offset: u32) -> Result<Self, FdtParseError> {
+    pub(crate) fn node_children(fdt: Fdt<'_>, parent_offset: u32) -> Result<Self, FdtParseError> {
         let mut cursor = Self::node_body(fdt, parent_offset)?;
         cursor.skip_properties(fdt)?;
         Ok(cursor)
@@ -190,7 +190,7 @@ impl RawCursor {
 
     /// Peeks the next child node, stopping at it, or returns `None` at
     /// `FDT_END_NODE`.
-    fn peek_child(&mut self, fdt: Fdt<'_>) -> Result<Option<u32>, FdtParseError> {
+    pub(crate) fn peek_child(&mut self, fdt: Fdt<'_>) -> Result<Option<u32>, FdtParseError> {
         match self.skip_nops_and_read_token(fdt)? {
             FdtToken::BeginNode => Ok(Some(self.offset)),
             FdtToken::EndNode => Ok(None),
@@ -210,7 +210,7 @@ impl RawCursor {
 
     /// Skips the node subtree at `self.offset`, stopping after its matching
     /// `FDT_END_NODE`.
-    fn skip_node(&mut self, fdt: Fdt<'_>) -> Result<(), FdtParseError> {
+    pub(crate) fn skip_node(&mut self, fdt: Fdt<'_>) -> Result<(), FdtParseError> {
         let end = RawSubtreeCursor::new(self.offset).end_offset(fdt)?;
         self.set_offset(end)
     }

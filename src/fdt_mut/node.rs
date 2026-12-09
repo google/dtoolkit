@@ -22,7 +22,7 @@ use crate::fdt_mut::buffer::FdtBuffer;
 use crate::fdt_mut::property::FdtPropMutIter;
 use crate::fdt_mut::{FdtMut, FdtPropertyMut};
 use crate::standard::{AddressSpaceProperties, NodeStandard};
-use crate::util::impl_read_only_node_methods;
+use crate::util::{child_name_matches, impl_read_only_node_methods};
 use crate::{Node, ToPropertyValue, Tree};
 
 /// A mutable device tree node.
@@ -37,6 +37,12 @@ pub struct FdtNodeMut<'a, B: FdtBuffer> {
 enum PropSearch {
     Found(RawProperty),
     End(RawCursor),
+}
+
+#[derive(Debug)]
+enum ChildSearch {
+    Found(u32),
+    End(u32),
 }
 
 impl<B: FdtBuffer> FdtNodeMut<'_, B> {
@@ -66,6 +72,24 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         }
     }
 
+    /// Finds child `name` (using [`Node::child`] matching rules), or returns
+    /// the offset of this node's `FDT_END_NODE` tag.
+    fn find_raw_child(&self, name: &str) -> ChildSearch {
+        let fdt = self.data.as_read_only();
+        let mut cursor = RawCursor::node_children(fdt, self.offset).expect("Fdt should be valid");
+        while let Some(child_offset) = cursor.peek_child(fdt).expect("Fdt should be valid") {
+            let child_name = RawCursor::new(child_offset)
+                .enter_node(fdt)
+                .expect("Fdt should be valid")
+                .name(fdt);
+            if child_name_matches(child_name, name) {
+                return ChildSearch::Found(child_offset);
+            }
+            cursor.skip_node(fdt).expect("Fdt should be valid");
+        }
+        ChildSearch::End(cursor.offset_u32())
+    }
+
     /// Returns a mutable child node by its name (matching the rules of
     /// [`Node::child`]).
     ///
@@ -88,12 +112,69 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// assert_eq!(child.name(), "c");
     /// ```
     pub fn child_mut(&mut self, name: &str) -> Option<FdtNodeMut<'_, B>> {
-        let child = self.as_read_only().child(name)?;
-        Some(FdtNodeMut {
-            offset: child.offset,
-            parent_address_space: child.parent_address_space,
-            data: self.data,
-        })
+        match self.find_raw_child(name) {
+            ChildSearch::Found(offset) => Some(FdtNodeMut {
+                offset,
+                parent_address_space: self.as_read_only().address_space(),
+                data: self.data,
+            }),
+            ChildSearch::End(_) => None,
+        }
+    }
+
+    /// Returns a [`ChildEntry`] for in-place lookup or insertion of child
+    /// `name`.
+    ///
+    /// Lookup follows [`Node::child`] matching rules: a `name` without a unit
+    /// address matches the first child with that base name (e.g. `"cpu"`
+    /// matches `"cpu@0"` even if `"cpu@1"` also exists, so a plain `"cpu"`
+    /// cannot be inserted while any `"cpu@*"` exists).
+    ///
+    /// # Performance
+    ///
+    /// Performs a linear scan over this node's properties and child subtrees to
+    /// locate `name` or the end of the node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Node;
+    /// use dtoolkit::fdt_mut::{ChildEntry, EMPTY_FDT_SIZE, FdtMut};
+    ///
+    /// let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// match root.child_entry("chosen") {
+    ///     ChildEntry::Occupied(_) => unreachable!(),
+    ///     ChildEntry::Vacant(entry) => {
+    ///         let mut chosen = entry.insert().unwrap();
+    ///         chosen.add_property("bootargs", "ok").unwrap();
+    ///     }
+    /// }
+    /// assert!(root.child("chosen").is_some());
+    /// ```
+    #[must_use]
+    pub fn child_entry<'n>(&mut self, name: &'n str) -> ChildEntry<'_, 'n, B> {
+        // Computed up front because both `Occupied` and `Vacant` need the
+        // parent's `#address-cells`/`#size-cells`.
+        let parent_address_space = self.as_read_only().address_space();
+        match self.find_raw_child(name) {
+            ChildSearch::Found(offset) => ChildEntry::Occupied(FdtNodeMut {
+                data: self.data,
+                offset,
+                parent_address_space,
+            }),
+            ChildSearch::End(insert_offset) => ChildEntry::Vacant(VacantChildEntry {
+                data: self.data,
+                insert_offset,
+                parent_address_space,
+                name,
+            }),
+        }
     }
 
     /// Adds a new property to this node.
@@ -228,42 +309,11 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// assert!(parent.child("new-child").is_some());
     /// ```
     pub fn add_child(&mut self, name: &str) -> Result<FdtNodeMut<'_, B>, FdtMutError> {
-        if name.is_empty() || !crate::validate::is_valid_node_name(name, false) {
-            return Err(FdtMutError::InvalidNodeName);
+        validate_node_name(name)?;
+        match self.child_entry(name) {
+            ChildEntry::Occupied(_) => Err(FdtMutError::DuplicateNode),
+            ChildEntry::Vacant(entry) => entry.insert_prevalidated(),
         }
-        if self.child(name).is_some() {
-            return Err(FdtMutError::DuplicateNode);
-        }
-
-        let node = self.as_read_only();
-        let parent_address_space = node.address_space();
-        let end_offset = RawSubtreeCursor::new(self.offset)
-            .end_offset(node.fdt)
-            .expect("Fdt should be valid");
-        let insert_offset = end_offset - FDT_TAGSIZE;
-
-        let required_space = (name.len() + 1).next_multiple_of(FDT_TAGSIZE) + 2 * FDT_TAGSIZE;
-        self.data
-            .shift_dt_struct(insert_offset, required_space as u64)?;
-
-        let slot = &mut self.data.data_mut()[insert_offset..insert_offset + required_space];
-        slot.fill(0);
-        FDT_BEGIN_NODE
-            .to_be_bytes()
-            .write_to_prefix(slot)
-            .expect("slot is large enough");
-        name.write_to_prefix(&mut slot[FDT_TAGSIZE..])
-            .expect("slot is large enough");
-        FDT_END_NODE
-            .to_be_bytes()
-            .write_to_suffix(slot)
-            .expect("slot is large enough");
-
-        Ok(FdtNodeMut {
-            offset: u32::try_from(insert_offset).expect("offset fits in u32"),
-            parent_address_space,
-            data: self.data,
-        })
     }
 
     /// Removes a child node by its name.
@@ -406,6 +456,132 @@ impl<B: FdtBuffer> Display for FdtNodeMut<'_, B> {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), fmt::Error> {
         write!(f, "{}", self.as_read_only())
     }
+}
+
+/// A view into a single child node in an [`FdtNodeMut`], which may either be
+/// occupied or vacant.
+///
+/// Returned by [`FdtNodeMut::child_entry`].
+#[derive(Debug)]
+pub enum ChildEntry<'a, 'n, B: FdtBuffer> {
+    /// An existing child node.
+    Occupied(FdtNodeMut<'a, B>),
+    /// A vacant child node slot.
+    Vacant(VacantChildEntry<'a, 'n, B>),
+}
+
+impl<'a, B: FdtBuffer> ChildEntry<'a, '_, B> {
+    /// Returns the name of this child entry (the matched child's full name if
+    /// occupied, or the requested name if vacant).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Occupied(node) => node.name(),
+            Self::Vacant(entry) => entry.name(),
+        }
+    }
+
+    /// Ensures the child node exists by inserting an empty child if vacant,
+    /// and returns a mutable handle to it.
+    ///
+    /// # Performance
+    ///
+    /// If the entry is vacant, inserting the child shifts the data placed after
+    /// the insertion point in time linear in the buffer size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidNodeName`] if vacant and the name is empty
+    /// or invalid, or [`FdtMutError::Resize`] if resizing the buffer fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn or_insert(self) -> Result<FdtNodeMut<'a, B>, FdtMutError> {
+        match self {
+            Self::Occupied(node) => Ok(node),
+            Self::Vacant(entry) => entry.insert(),
+        }
+    }
+}
+
+/// A view into a vacant child node slot in an [`FdtNodeMut`].
+///
+/// Part of [`ChildEntry`].
+#[derive(Debug)]
+pub struct VacantChildEntry<'a, 'n, B: FdtBuffer> {
+    data: &'a mut FdtMut<B>,
+    insert_offset: u32,
+    parent_address_space: AddressSpaceProperties,
+    name: &'n str,
+}
+
+impl<'a, 'n, B: FdtBuffer> VacantChildEntry<'a, 'n, B> {
+    /// Returns the name of the child node to be inserted.
+    #[must_use]
+    pub const fn name(&self) -> &'n str {
+        self.name
+    }
+
+    /// Inserts an empty child node and returns a mutable handle to it.
+    ///
+    /// Leaves the FDT unchanged on error.
+    ///
+    /// # Performance
+    ///
+    /// Inserting a child node shifts the data placed after the insertion point
+    /// in time linear in the buffer size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidNodeName`] if the name is empty or
+    /// invalid, or [`FdtMutError::Resize`] if resizing the buffer fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn insert(self) -> Result<FdtNodeMut<'a, B>, FdtMutError> {
+        validate_node_name(self.name)?;
+        self.insert_prevalidated()
+    }
+
+    /// Inserts an empty child node assuming `self.name` has already been
+    /// validated.
+    fn insert_prevalidated(self) -> Result<FdtNodeMut<'a, B>, FdtMutError> {
+        let insert_offset = self.insert_offset as usize;
+        let required_space = Fdt::align_tag_offset(self.name.len() + 1) + 2 * FDT_TAGSIZE;
+        self.data
+            .shift_dt_struct(insert_offset, required_space as u64)?;
+
+        let slot = &mut self.data.data_mut()[insert_offset..insert_offset + required_space];
+        slot.fill(0);
+        FDT_BEGIN_NODE
+            .to_be_bytes()
+            .write_to_prefix(slot)
+            .expect("slot is large enough");
+        self.name
+            .write_to_prefix(&mut slot[FDT_TAGSIZE..])
+            .expect("slot is large enough");
+        FDT_END_NODE
+            .to_be_bytes()
+            .write_to_suffix(slot)
+            .expect("slot is large enough");
+
+        Ok(FdtNodeMut {
+            offset: self.insert_offset,
+            parent_address_space: self.parent_address_space,
+            data: self.data,
+        })
+    }
+}
+
+fn validate_node_name(name: &str) -> Result<(), FdtMutError> {
+    if name.is_empty() || !crate::validate::is_valid_node_name(name, false) {
+        return Err(FdtMutError::InvalidNodeName);
+    }
+    Ok(())
 }
 
 pub(crate) mod private {
