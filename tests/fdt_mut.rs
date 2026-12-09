@@ -1491,3 +1491,23 @@ fn add_memory_reservation_reuses_freed_slot() {
     );
     assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
 }
+
+#[test]
+fn compact_reclaims_memreserve_gap() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    fdt.root_mut().add_property("kept", "ok").unwrap();
+    let base_len = fdt.as_read_only().data().len();
+
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    fdt.add_memory_reservation(r0).unwrap();
+    assert_eq!(fdt.remove_memory_reservation(0), Some(r0));
+    fdt.compact();
+
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(ro.data().len(), base_len);
+    assert_eq!(ro.memory_reservations().count(), 0);
+    assert_eq!(
+        ro.root().property("kept").unwrap().value_as::<&str>(),
+        Ok("ok")
+    );
+}
