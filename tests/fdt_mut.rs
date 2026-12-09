@@ -8,7 +8,7 @@
 
 use dtoolkit::error::{BufferError, FdtErrorKind, FdtMutError};
 use dtoolkit::fdt::{Fdt, FdtOptions};
-use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtBuffer, FdtMut};
+use dtoolkit::fdt_mut::{ChildEntry, EMPTY_FDT_SIZE, FdtBuffer, FdtMut};
 use dtoolkit::memreserve::MemoryReservation;
 use dtoolkit::standard::AddressSpaceProperties;
 use dtoolkit::{Node, Property, ToPropertyValue, Tree};
@@ -27,6 +27,10 @@ fn dtb_in_array<const N: usize>(dtb: &[u8]) -> [u8; N] {
     let mut buf = [0u8; N];
     buf[..dtb.len()].copy_from_slice(dtb);
     buf
+}
+
+fn assert_valid<B: FdtBuffer>(fdt: &FdtMut<B>) {
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
 }
 
 #[test]
@@ -1510,4 +1514,208 @@ fn compact_reclaims_memreserve_gap() {
         ro.root().property("kept").unwrap().value_as::<&str>(),
         Ok("ok")
     );
+}
+
+#[test]
+fn child_entry_occupied_matches_exact_name() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+
+    let entry = root.child_entry("child2@42");
+
+    assert_eq!(entry.name(), "child2@42");
+    let ChildEntry::Occupied(node) = entry else {
+        panic!("expected occupied entry");
+    };
+    assert_eq!(node.name(), "child2@42");
+}
+
+#[test]
+fn child_entry_occupied_matches_without_unit_address() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+
+    let entry = root.child_entry("child2");
+
+    assert_eq!(entry.name(), "child2@42");
+    let ChildEntry::Occupied(node) = entry else {
+        panic!("expected occupied entry");
+    };
+    assert_eq!(node.name(), "child2@42");
+}
+
+#[test]
+fn child_entry_vacant_inserts() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children.dtb"
+    )))
+    .unwrap();
+    let mut root = fdt.root_mut();
+
+    let entry = root.child_entry("chosen");
+    assert_eq!(entry.name(), "chosen");
+    let ChildEntry::Vacant(vacant) = entry else {
+        panic!("expected vacant entry");
+    };
+    assert_eq!(vacant.name(), "chosen");
+
+    let chosen = vacant.insert().unwrap();
+
+    assert_eq!(chosen.name(), "chosen");
+    assert!(root.child("chosen").is_some());
+    assert_valid(&fdt);
+}
+
+#[test]
+fn child_entry_inserts_after_nested_children_and_nops() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children_nested.dtb"
+    )))
+    .unwrap();
+    let mut root = fdt.root_mut();
+    assert!(root.remove_child("child3"));
+
+    let child4 = root.child_entry("child4").or_insert().unwrap();
+
+    assert_eq!(child4.name(), "child4");
+    let children: Vec<_> = root.children().map(Node::name).collect();
+    assert_eq!(children, ["child1", "child4"]);
+    assert!(fdt.as_read_only().find_node("/child1/child2").is_some());
+    assert_valid(&fdt);
+}
+
+#[test]
+fn child_entry_nested_insert_lands_under_parent() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children.dtb"
+    )))
+    .unwrap();
+    let mut child1 = fdt.find_node_mut("/child1").unwrap();
+
+    child1.child_entry("nested").or_insert().unwrap();
+
+    let ro = fdt.as_read_only();
+    assert!(ro.find_node("/child1/nested").is_some());
+    assert!(ro.find_node("/nested").is_none());
+    assert!(ro.find_node("/child2@42/nested").is_none());
+    assert_valid(&fdt);
+}
+
+#[test]
+fn child_entry_ambiguous_match_returns_first_without_inserting() {
+    let dtb = include_bytes!("dtb/test_standard.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut cpus = fdt.find_node_mut("/cpus").unwrap();
+
+    let entry = cpus.child_entry("cpu");
+
+    let ChildEntry::Occupied(cpu) = entry else {
+        panic!("expected occupied entry");
+    };
+    assert_eq!(cpu.name(), "cpu@0");
+
+    let inserted = cpus.child_entry("cpu").or_insert().unwrap();
+
+    assert_eq!(inserted.name(), "cpu@0");
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn child_entry_occupied_preserves_parent_address_space() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+
+    let entry = root.child_entry("child2");
+
+    let ChildEntry::Occupied(child) = entry else {
+        panic!("expected occupied entry");
+    };
+    assert_eq!(
+        child.parent_address_space(),
+        AddressSpaceProperties {
+            address_cells: 1,
+            size_cells: 0,
+        }
+    );
+}
+
+#[test]
+fn child_entry_vacant_insert_sets_parent_address_space() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children.dtb"
+    )))
+    .unwrap();
+    let mut root = fdt.root_mut();
+
+    let ChildEntry::Vacant(vacant) = root.child_entry("chosen") else {
+        panic!("expected vacant entry");
+    };
+    let chosen = vacant.insert().unwrap();
+
+    assert_eq!(
+        chosen.parent_address_space(),
+        AddressSpaceProperties {
+            address_cells: 1,
+            size_cells: 0,
+        }
+    );
+    assert_valid(&fdt);
+}
+
+#[test]
+fn child_entry_or_insert_returns_existing() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut root = fdt.root_mut();
+
+    let child = root.child_entry("child2").or_insert().unwrap();
+
+    assert_eq!(child.name(), "child2@42");
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn child_entry_or_insert_creates_when_vacant() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children.dtb"
+    )))
+    .unwrap();
+    let mut root = fdt.root_mut();
+
+    let chosen = root.child_entry("chosen").or_insert().unwrap();
+
+    assert_eq!(chosen.name(), "chosen");
+    assert!(root.child("chosen").is_some());
+    assert_valid(&fdt);
+}
+
+#[test]
+fn child_entry_rejects_invalid_names() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+
+    for invalid in ["", "bad name", "cpu@"] {
+        let err = fdt.root_mut().child_entry(invalid).or_insert().unwrap_err();
+        assert_eq!(err, FdtMutError::InvalidNodeName);
+    }
+
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn child_entry_out_of_space_preserves_blob() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+
+    let err = fdt
+        .root_mut()
+        .child_entry("brand-new")
+        .or_insert()
+        .unwrap_err();
+
+    assert!(matches!(
+        err,
+        FdtMutError::Resize(BufferError::OutOfSpace { .. })
+    ));
+    assert_eq!(fdt.as_read_only().data(), dtb);
 }
