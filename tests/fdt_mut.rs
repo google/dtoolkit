@@ -1606,3 +1606,36 @@ fn child_entry_out_of_space_preserves_blob() {
     ));
     assert_eq!(fdt.as_read_only().data(), dtb);
 }
+
+#[test]
+fn find_or_add_child_finds_existing() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut root = fdt.root_mut();
+
+    let child = root.find_or_add_child("child2").unwrap();
+
+    assert_eq!(child.name(), "child2@42");
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn find_or_add_child_creates_missing() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children.dtb"
+    )))
+    .unwrap();
+    let mut root = fdt.root_mut();
+
+    root.find_or_add_child("chosen")
+        .unwrap()
+        .add_property("bootargs", "ok")
+        .unwrap();
+
+    let chosen = root.find_or_add_child("chosen").unwrap();
+    assert_eq!(
+        chosen.property("bootargs").unwrap().value_as::<&str>(),
+        Ok("ok")
+    );
+    assert_valid(&fdt);
+}

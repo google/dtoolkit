@@ -316,6 +316,51 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         }
     }
 
+    /// Returns a mutable handle to an existing child matching `name`, or adds
+    /// a new empty child named `name`.
+    ///
+    /// Equivalent to
+    /// [`self.child_entry(name).or_insert()`](ChildEntry::or_insert), except
+    /// that invalid names are rejected before scanning children. See
+    /// [`Self::child_entry`] for unit-address matching rules.
+    ///
+    /// # Performance
+    ///
+    /// Performs a linear scan over this node's properties and child subtrees to
+    /// locate `name` or the end of the node. If no matching child exists,
+    /// inserting the new child shifts the data placed after the insertion point
+    /// in time linear in the buffer size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidNodeName`] if `name` is empty or invalid,
+    /// or [`FdtMutError::Resize`] if resizing the buffer fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Node;
+    /// use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtMut};
+    ///
+    /// let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// assert_eq!(root.find_or_add_child("chosen").unwrap().name(), "chosen");
+    /// assert_eq!(root.find_or_add_child("chosen").unwrap().name(), "chosen");
+    /// assert_eq!(root.children().count(), 1);
+    /// ```
+    pub fn find_or_add_child(&mut self, name: &str) -> Result<FdtNodeMut<'_, B>, FdtMutError> {
+        validate_node_name(name)?;
+        match self.child_entry(name) {
+            ChildEntry::Occupied(node) => Ok(node),
+            ChildEntry::Vacant(entry) => entry.insert_prevalidated(),
+        }
+    }
+
     /// Removes a child node by its name.
     ///
     /// This is a convenience method that searches for a child node by name and
