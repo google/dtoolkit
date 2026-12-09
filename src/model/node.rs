@@ -15,7 +15,7 @@ use twox_hash::xxhash64;
 use super::property::DeviceTreeProperty;
 use crate::error::ModelError;
 use crate::standard::{AddressSpaceProperties, NodeStandard};
-use crate::util::impl_read_only_node_methods;
+use crate::util::{child_name_matches, has_unit_address, impl_read_only_node_methods};
 use crate::{Node, Property};
 
 /// A mutable, in-memory representation of a device tree node.
@@ -101,15 +101,12 @@ impl<'a> Node<'a> for DeviceTreeNodeRef<'a> {
     /// assert!(child.is_some());
     /// ```
     fn child(self, name: &str) -> Option<Self> {
-        if name.contains('@') {
-            self.node.children.get(name).map(|node| Self {
-                node,
-                parent_address_space: self.address_space(),
-            })
-        } else {
-            self.children()
-                .find(|child| child.name_without_address() == name)
-        }
+        let index = self.node.child_index(name)?;
+        let (_, node) = self.node.children.get_index(index)?;
+        Some(Self {
+            node,
+            parent_address_space: self.address_space(),
+        })
     }
 
     fn children(self) -> private::DeviceTreeChildIter<'a> {
@@ -282,6 +279,16 @@ impl DeviceTreeNode {
         self.children.values_mut()
     }
 
+    fn child_index(&self, name: &str) -> Option<usize> {
+        if has_unit_address(name) {
+            self.children.get_index_of(name)
+        } else {
+            self.children
+                .values()
+                .position(|child| child_name_matches(child.name(), name))
+        }
+    }
+
     /// Finds a child by its name and returns a mutable reference to it
     /// (matching the rules of [`Node::child`]).
     ///
@@ -303,13 +310,8 @@ impl DeviceTreeNode {
     /// ```
     #[must_use]
     pub fn child_mut(&mut self, name: &str) -> Option<&mut DeviceTreeNode> {
-        if name.contains('@') {
-            self.children.get_mut(name)
-        } else {
-            self.children
-                .values_mut()
-                .find(|child| child.name_without_address() == name)
-        }
+        let index = self.child_index(name)?;
+        self.children.get_index_mut(index).map(|(_, child)| child)
     }
 
     /// Adds a child to this node.
@@ -382,15 +384,8 @@ impl DeviceTreeNode {
     /// assert!(node.child("child").is_none());
     /// ```
     pub fn remove_child(&mut self, name: &str) -> Option<DeviceTreeNode> {
-        if name.contains('@') {
-            self.children.shift_remove(name)
-        } else {
-            let index = self
-                .children
-                .values()
-                .position(|child| child.name_without_address() == name)?;
-            self.children.shift_remove_index(index).map(|(_, v)| v)
-        }
+        let index = self.child_index(name)?;
+        self.children.shift_remove_index(index).map(|(_, v)| v)
     }
 
     /// Returns a read-only view of this node.

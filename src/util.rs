@@ -9,6 +9,20 @@ pub(crate) fn name_without_address(name: &str) -> &str {
     }
 }
 
+#[must_use]
+pub(crate) fn has_unit_address(name: &str) -> bool {
+    name.contains('@')
+}
+
+#[must_use]
+pub(crate) fn child_name_matches(child_name: &str, query: &str) -> bool {
+    if has_unit_address(query) {
+        child_name == query
+    } else {
+        name_without_address(child_name) == query
+    }
+}
+
 macro_rules! impl_read_only_node_methods {
     (
         node = $node:ty,
