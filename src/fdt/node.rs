@@ -231,6 +231,10 @@ pub(crate) mod private {
                 parent_address_space,
             }
         }
+
+        pub(crate) const fn end_offset(&self) -> Option<u32> {
+            self.state.end_offset()
+        }
     }
 
     impl<'a> Iterator for FdtChildIter<'a> {

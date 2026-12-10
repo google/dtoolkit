@@ -380,7 +380,7 @@ impl RawProperty {
 pub(crate) enum CursorState {
     Start(u32),
     Active(RawCursor),
-    Done,
+    Done(RawCursor),
 }
 
 impl CursorState {
@@ -391,18 +391,28 @@ impl CursorState {
         skip_present: impl FnOnce(&mut RawCursor) -> Result<(), FdtParseError>,
         peek: impl FnOnce(&mut RawCursor) -> Result<Option<T>, FdtParseError>,
     ) -> Option<T> {
-        let mut cursor = match core::mem::replace(self, Self::Done) {
+        let mut cursor = match *self {
             Self::Start(off) => init(off).expect("Fdt should be valid"),
             Self::Active(mut c) => {
                 c.skip_yielded(fdt, skip_present)
                     .expect("Fdt should be valid");
                 c
             }
-            Self::Done => return None,
+            Self::Done(_) => return None,
         };
-        let item = peek(&mut cursor).expect("Fdt should be valid")?;
-        *self = Self::Active(cursor);
-        Some(item)
+        let item = peek(&mut cursor).expect("Fdt should be valid");
+        *self = match item {
+            Some(_) => Self::Active(cursor),
+            None => Self::Done(cursor),
+        };
+        item
+    }
+
+    pub(crate) const fn end_offset(self) -> Option<u32> {
+        match self {
+            Self::Done(cursor) => Some(cursor.offset_u32()),
+            Self::Start(_) | Self::Active(_) => None,
+        }
     }
 
     pub(crate) fn next_property(&mut self, fdt: Fdt<'_>) -> Option<RawProperty> {

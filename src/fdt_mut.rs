@@ -19,7 +19,7 @@ use core::fmt::{self, Debug, Display, Formatter};
 use core::ptr;
 
 pub use buffer::FdtBuffer;
-pub use node::FdtNodeMut;
+pub use node::{ChildEntry, FdtNodeMut, VacantChildEntry};
 pub use property::FdtPropertyMut;
 use zerocopy::{FromBytes, IntoBytes, big_endian};
 
