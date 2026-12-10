@@ -38,6 +38,7 @@ mod traverse {
     use divan::counter::BytesCount;
     use divan::{Bencher, black_box};
     use dtoolkit::fdt::{Fdt, FdtEvent, FdtNode};
+    use dtoolkit::model::DeviceTree;
     use dtoolkit::standard::NodeStandard;
     use dtoolkit::{Node, Property, Tree};
     use dtoolkit_benchmarks::{FixtureKind, fixture};
@@ -102,6 +103,22 @@ mod traverse {
         let fx = fixture(kind);
         let fdt = Fdt::new(&fx.dtb).unwrap();
         bencher.bench_local(|| black_box(fdt).find_node(black_box(fx.deep_no_addr_path)));
+    }
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn model_find_node_exact(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        let fdt = Fdt::new(&fx.dtb).unwrap();
+        let tree = DeviceTree::from_fdt(&fdt);
+        bencher.bench_local(|| black_box(&tree).find_node(black_box(fx.deep_exact_path)));
+    }
+
+    #[divan::bench(args = FixtureKind::ALL)]
+    fn model_find_node_no_addr(bencher: Bencher, kind: FixtureKind) {
+        let fx = fixture(kind);
+        let fdt = Fdt::new(&fx.dtb).unwrap();
+        let tree = DeviceTree::from_fdt(&fdt);
+        bencher.bench_local(|| black_box(&tree).find_node(black_box(fx.deep_no_addr_path)));
     }
 
     #[divan::bench(args = FixtureKind::ALL)]
