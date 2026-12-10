@@ -366,14 +366,8 @@ pub trait Node<'a>: Copy {
     /// latter.
     #[must_use]
     fn child(self, name: &str) -> Option<Self> {
-        let include_address = name.contains('@');
-        self.children().find(|child| {
-            if include_address {
-                child.name() == name
-            } else {
-                child.name_without_address() == name
-            }
-        })
+        let query = util::ChildNameQuery::new(name);
+        self.children().find(|child| query.matches(child.name()))
     }
 
     /// Returns an iterator over the children of this node.
