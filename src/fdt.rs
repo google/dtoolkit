@@ -34,7 +34,7 @@ use zerocopy::byteorder::big_endian;
 #[allow(clippy::wildcard_imports)]
 use zerocopy_derive::*;
 
-pub use self::event::{FdtEvent, FdtEventIter};
+pub use self::event::{FdtDescendantIter, FdtEvent, FdtEventIter};
 pub use self::node::FdtNode;
 pub use self::property::FdtProperty;
 use self::raw::{RawSubtreeCursor, RawSubtreeEvent};
