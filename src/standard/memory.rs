@@ -10,8 +10,11 @@ use core::fmt::{self, Display, Formatter};
 use core::ops::Deref;
 
 use crate::error::{PropertyError, StandardError};
+use crate::fdt::Fdt;
+use crate::fdt::FdtNode;
 use crate::standard::Reg;
 use crate::{Cells, Node, Property};
+use crate::Tree;
 
 impl<'a> Fdt<'a> {
     /// Returns an iterator over all `/memory` nodes.
