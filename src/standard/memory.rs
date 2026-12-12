@@ -10,9 +10,38 @@ use core::fmt::{self, Display, Formatter};
 use core::ops::Deref;
 
 use crate::error::{PropertyError, StandardError};
+use crate::fdt::{Fdt, FdtNode};
 use crate::standard::Reg;
-use crate::{Cells, Node, Property};
+use crate::{Cells, Node, Property, Tree};
 
+impl<'a> Fdt<'a> {
+    /// Returns an iterator over all `/memory` nodes.
+    ///
+    /// The Device Tree specification allows multiple memory nodes. This method
+    /// returns all memory nodes at the root level (nodes named "memory" or
+    /// "memory@*").
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt::Fdt;
+    ///
+    /// # let dtb = include_bytes!("../../tests/dtb/test_pretty_print.dtb");
+    /// let fdt = Fdt::new(dtb).unwrap();
+    /// let memory_nodes: Vec<_> = fdt.memory_nodes().collect();
+    /// assert!(!memory_nodes.is_empty());
+    /// ```
+    pub fn memory_nodes(self) -> impl Iterator<Item = Memory<FdtNode<'a>>> + 'a {
+        self.root().children().filter_map(|node| {
+            let name = node.name();
+            if name == "memory" || name.starts_with("memory@") {
+                Some(Memory { node })
+            } else {
+                None
+            }
+        })
+    }
+}
 /// Typed wrapper for a `/memory` node.
 #[derive(Debug, Clone, Copy)]
 pub struct Memory<N> {
