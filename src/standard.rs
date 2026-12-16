@@ -43,18 +43,15 @@ pub trait TreeStandard<'a>: Tree<'a> {
         Ok(Cpus::new(node))
     }
 
-    /// Returns the `/memory` node.
+    /// Returns the root's `/memory` nodes in tree order.
     ///
-    /// This should always be included in a valid device tree.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StandardError::MemoryMissing`] if the memory node is missing.
-    fn memory(self) -> Result<Memory<Self::Node>, StandardError> {
-        let node = self
-            .find_node("/memory")
-            .ok_or(StandardError::MemoryMissing)?;
-        Ok(Memory::new(node))
+    /// A valid device tree has at least one memory node. If none are present,
+    /// the iterator is empty.
+    fn memory(self) -> impl Iterator<Item = Memory<Self::Node>> + use<'a, Self> {
+        self.root()
+            .children()
+            .filter(|node| node.name_without_address() == "memory")
+            .map(Memory::new)
     }
 
     /// Returns the `/reserved-memory/*` nodes, if any.
