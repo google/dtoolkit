@@ -265,7 +265,7 @@ fn memory() {
     let dtb = include_bytes!("dtb/test_pretty_print.dtb");
     let fdt = Fdt::new(dtb).unwrap();
 
-    let memory = fdt.memory().unwrap();
+    let memory = fdt.memory().next().unwrap();
     let reg = memory.reg().unwrap().unwrap().collect::<Vec<_>>();
     assert_eq!(reg.len(), 1);
     assert_eq!(reg[0].address::<u32>().unwrap(), 0x8000_0000);
@@ -527,7 +527,7 @@ fn standard_node_outlives_wrapper() {
     let dtb_mem = include_bytes!("dtb/test_pretty_print.dtb");
     let fdt_mem = Fdt::new(dtb_mem).unwrap();
     let area = {
-        let memory = fdt_mem.memory().unwrap();
+        let memory = fdt_mem.memory().next().unwrap();
         memory
             .initial_mapped_area()
             .unwrap()
