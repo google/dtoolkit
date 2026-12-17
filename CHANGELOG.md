@@ -1,3 +1,81 @@
+## [0.6.0] - 2026-12-17
+
+### Features
+
+- *(fdt)* Add `FdtNode::events` and `Fdt::events` for single-pass traversal ([#108](https://github.com/google/dtoolkit/pull/108))
+- *(model)* [**breaking**] Introduce `DeviceTreeNodeRef` ([#96](https://github.com/google/dtoolkit/pull/96))
+  - `&DeviceTreeNode` no longer implements `Node` (read-only traversal now yields `DeviceTreeNodeRef`); call `node.as_read_only()` where `Node` or `NodeStandard` is expected.
+- *(standard)* [**breaking**] Add `Node::parent_address_space()` ([#97](https://github.com/google/dtoolkit/pull/97))
+  - Import `NodeStandard` to call `reg`/`ranges`/`dma_ranges` on `FdtNode`, and implement `parent_address_space` on custom `Node` types.
+  - *(fdt_mut)* Add `FdtNodeMut::parent_address_space` ([#189](https://github.com/google/dtoolkit/pull/189))
+- *(standard)* [**breaking**] Add `Tree` and `TreeStandard` traits ([#99](https://github.com/google/dtoolkit/pull/99))
+  - Import `Tree` for `Fdt::{root, find_node}` and `TreeStandard` for `Fdt::{cpus, memory, reserved_memory, chosen}`.
+- *(fdt)* [**breaking**] Export `MemoryReservationIter` ([#139](https://github.com/google/dtoolkit/pull/139))
+  - Removes the unreachable `FdtErrorKind::MemReserveInvalid` variant; remove any match arms handling it.
+- *(values)* Extend `ToPropertyValue` and `FromPropertyValue` support:
+  - Support unsized types in `ToPropertyValue` ([#149](https://github.com/google/dtoolkit/pull/149))
+  - Implement `ToPropertyValue`/`FromPropertyValue` for `CStr` ([#150](https://github.com/google/dtoolkit/pull/150))
+  - Implement `ToPropertyValue`/`FromPropertyValue` for `()` and `[u64]` ([#169](https://github.com/google/dtoolkit/pull/169))
+- *(fdt)* Implement `FusedIterator` for `FdtPropIter` and `FdtChildIter` ([#158](https://github.com/google/dtoolkit/pull/158))
+- *(fdt_mut)* Add `FdtNodeMut::add_child` ([#159](https://github.com/google/dtoolkit/pull/159))
+  - Add `FdtNodeMut::child_entry` API ([#202](https://github.com/google/dtoolkit/pull/202))
+  - Add `FdtNodeMut::find_or_add_child` ([#204](https://github.com/google/dtoolkit/pull/204))
+- *(fdt)* Add `FdtOptions::max_depth` validation limit ([#165](https://github.com/google/dtoolkit/pull/165))
+- *(fdt_mut)* Implement `FdtBuffer` for `[u8; N]` ([#161](https://github.com/google/dtoolkit/pull/161))
+- *(fdt_mut)* Add `FdtMut::create` and `EMPTY_FDT_SIZE` ([#163](https://github.com/google/dtoolkit/pull/163))
+- *(model)* Add `new`, `root`, and `children` to `DeviceTreeNodeBuilder` ([#170](https://github.com/google/dtoolkit/pull/170))
+- Support boot CPU IDs in read-write device trees ([#179](https://github.com/google/dtoolkit/pull/179))
+- *(standard)* Add `Aliases` wrapper and `TreeStandard::aliases` ([#193](https://github.com/google/dtoolkit/pull/193))
+  - Add `TreeStandard::resolve_alias` and `find_node_by_alias` ([#194](https://github.com/google/dtoolkit/pull/194))
+- *(fdt_mut)* Add support for editing memory reservations:
+  - Add `FdtMut::add_memory_reservation` ([#196](https://github.com/google/dtoolkit/pull/196))
+  - Add `FdtMut::remove_memory_reservation` ([#197](https://github.com/google/dtoolkit/pull/197))
+  - Reclaim memreserve gaps in `FdtMut::compact` ([#199](https://github.com/google/dtoolkit/pull/199))
+
+### Bug Fixes
+
+- [**breaking**] Use checked arithmetic for offset and length calculations ([#107](https://github.com/google/dtoolkit/pull/107))
+  - `BufferError::FdtLimitExceeded::requested` is now `u64` instead of `usize`.
+- *(fdt)* Escape quotes and backslashes in property string `Display` ([#129](https://github.com/google/dtoolkit/pull/129))
+- *(fdt_mut)* Do not panic on unreferenced bytes in the strings block ([#111](https://github.com/google/dtoolkit/pull/111))
+- *(fdt)* Check that the structure block contains `FDT_END` ([#112](https://github.com/google/dtoolkit/pull/112))
+- *(standard)* [**breaking**] Preserve device-specific status failure codes ([#123](https://github.com/google/dtoolkit/pull/123))
+  - `Status` is now `Status<'a>` with `Status::Fail(Option<&'a str>)` instead of `Fail`/`FailSss`; use `Status::try_from(s)` instead of `FromStr`.
+- [**breaking**] Stop leaking `zerocopy` through the public API ([#135](https://github.com/google/dtoolkit/pull/135))
+  - Removes `AsRef<[zerocopy::big_endian::U32]>` from `Cells` (use `Cells::to_int`) and `zerocopy` trait impls from `MemoryReservation` (use `address()`/`size()`).
+- *(fdt)* Check that memreserve entries end before `dt_struct` ([#130](https://github.com/google/dtoolkit/pull/130))
+- *(fdt)* Stop advancing `memory_reservations` iterator past terminator ([#138](https://github.com/google/dtoolkit/pull/138))
+- *(fdt_mut)* Fix `FdtNodeMut::add_property` validation and error handling:
+  - Validate property names in `add_property` ([#142](https://github.com/google/dtoolkit/pull/142))
+  - Reject duplicate properties in `add_property` ([#143](https://github.com/google/dtoolkit/pull/143))
+  - Keep blob unchanged when `add_property` fails ([#145](https://github.com/google/dtoolkit/pull/145))
+- *(values)* Reject interior NUL bytes in `&str` and `String` ([#151](https://github.com/google/dtoolkit/pull/151))
+- *(fdt_mut)* Handle removing properties during `properties_mut()` ([#155](https://github.com/google/dtoolkit/pull/155))
+- *(fdt_mut)* Handle removing children during `children_mut()` ([#156](https://github.com/google/dtoolkit/pull/156))
+- *(memreserve)* [**breaking**] Reject `(0, 0)` in `MemoryReservation::new` ([#164](https://github.com/google/dtoolkit/pull/164))
+  - `MemoryReservation::new` now returns `Option<Self>`; handle or unwrap the `Option`.
+- Fix panic when formatting deeply nested trees ([#132](https://github.com/google/dtoolkit/pull/132))
+- [**breaking**] Unify unit-address-less node lookup across mutable APIs:
+  - `child_mut` and `remove_child` now match nodes with any unit address when `@` is omitted; pass the full name with unit address (or filter `children_mut()`) if exact matching is needed.
+  - *(model)* Match nodes without unit address in `DeviceTree::find_node_mut` ([#124](https://github.com/google/dtoolkit/pull/124))
+  - *(fdt_mut)* [**breaking**] Match unit-address-less names in `FdtNodeMut::child_mut` ([#190](https://github.com/google/dtoolkit/pull/190))
+  - *(model)* [**breaking**] Unify unit-address-less lookup behavior in `DeviceTree` ([#191](https://github.com/google/dtoolkit/pull/191))
+
+### Refactor
+
+- *(fdt_mut)* [**breaking**] Move slice access into `FdtBuffer` ([#160](https://github.com/google/dtoolkit/pull/160))
+  - Removes `SliceBuffer` and `FdtMut::from_slice*` (pass `&mut [u8]` directly to `FdtMut::new` / `with_options` / `new_unchecked`); custom `FdtBuffer` types must implement `data`/`data_mut` instead of `AsRef`/`AsMut`.
+
+### Documentation
+
+- *(fdt_mut)* Warn that `data_mut` can corrupt FDT state ([#140](https://github.com/google/dtoolkit/pull/140))
+- *(values)* Document `ToPropertyValue` length invariant ([#146](https://github.com/google/dtoolkit/pull/146))
+
+### Miscellaneous
+
+- [**breaking**] Add `#[non_exhaustive]` to `StandardError` ([#177](https://github.com/google/dtoolkit/pull/177))
+  - Add a wildcard (`_`) arm to exhaustive `match` expressions on `StandardError`.
+
 ## [0.5.0] - 2026-11-03
 
 ### Features
