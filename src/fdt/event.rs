@@ -9,7 +9,9 @@
 //! A flat, single-pass view of the structure block of a device tree.
 
 use super::raw::{RawSubtreeCursor, RawSubtreeEvent};
-use super::{Fdt, FdtNode, FdtProperty};
+use super::{DEFAULT_MAX_DEPTH, Fdt, FdtNode, FdtProperty};
+use crate::error::{FdtErrorKind, FdtParseError};
+use crate::standard::{AddressSpaceProperties, NodeStandard};
 
 /// An item of the structure block of a device tree, as returned by
 /// [`FdtNode::events`] and [`Fdt::events`].
@@ -88,3 +90,59 @@ impl<'a> Iterator for FdtEventIter<'a> {
 }
 
 impl core::iter::FusedIterator for FdtEventIter<'_> {}
+
+/// A depth-first iterator over the descendants of a device tree node.
+/// See [`FdtNode::descendants`] for details.
+#[derive(Debug, Clone)]
+pub struct FdtDescendantIter<'a> {
+    fdt: Fdt<'a>,
+    cursor: Option<RawSubtreeCursor>,
+    // The parser's default limit lets this hold any subtree accepted by Fdt::new.
+    address_spaces: [AddressSpaceProperties; DEFAULT_MAX_DEPTH],
+}
+
+impl<'a> FdtDescendantIter<'a> {
+    pub(crate) fn new(node: FdtNode<'a>) -> Self {
+        let mut address_spaces = [AddressSpaceProperties::default(); DEFAULT_MAX_DEPTH];
+        address_spaces[0] = node.address_space();
+        Self {
+            fdt: node.fdt,
+            cursor: Some(RawSubtreeCursor::new(node.offset)),
+            address_spaces,
+        }
+    }
+}
+
+impl<'a> Iterator for FdtDescendantIter<'a> {
+    type Item = Result<FdtNode<'a>, FdtParseError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let cursor = self.cursor.as_mut()?;
+        while let Some((event, depth)) = cursor.next_event(self.fdt).expect("Fdt should be valid") {
+            let (RawSubtreeEvent::BeginNode(raw), Some(parent_depth)) =
+                (event, depth.checked_sub(1))
+            else {
+                continue;
+            };
+            if depth >= DEFAULT_MAX_DEPTH {
+                self.cursor = None;
+                return Some(Err(FdtParseError::new(
+                    FdtErrorKind::MaxDepthExceeded,
+                    raw.offset(),
+                )));
+            }
+
+            let node = FdtNode {
+                fdt: self.fdt,
+                offset: raw.offset_u32(),
+                parent_address_space: self.address_spaces[parent_depth],
+            };
+            // Deeper slots are overwritten when entering another branch.
+            self.address_spaces[depth] = node.address_space();
+            return Some(Ok(node));
+        }
+        None
+    }
+}
+
+impl core::iter::FusedIterator for FdtDescendantIter<'_> {}
