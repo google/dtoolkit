@@ -29,9 +29,6 @@ pub enum StandardError {
     /// A `/cpus/cpu` node didn't have the required `reg` property.
     #[error("/cpus/cpu node missing reg property")]
     CpuMissingReg,
-    /// The required `/memory` node wasn't found.
-    #[error("/memory node missing")]
-    MemoryMissing,
     /// Tried to convert part of a prop-encoded-array property to a type which
     /// was too small.
     #[error("prop-encoded-array field too big for chosen type ({cells} cells)")]
