@@ -19,20 +19,22 @@ use core::fmt::{self, Debug, Display, Formatter};
 use core::ptr;
 
 pub use buffer::FdtBuffer;
-pub use node::FdtNodeMut;
+pub use node::{ChildEntry, FdtNodeMut, VacantChildEntry};
 pub use property::FdtPropertyMut;
 use zerocopy::{FromBytes, IntoBytes, big_endian};
 
 use crate::error::{BufferError, FdtParseError};
+use crate::fdt::raw::{RawCursor, RawFdtEvent};
 use crate::fdt::{
     FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_LAST_COMP_VERSION, FDT_MAGIC, FDT_NOP, FDT_TAGSIZE,
-    FDT_VERSION, Fdt, FdtHeader, FdtOptions, FdtToken,
+    FDT_VERSION, Fdt, FdtHeader, FdtOptions,
 };
-use crate::memreserve::RawMemoryReservation;
+use crate::memreserve::{MemoryReservation, RawMemoryReservation};
 use crate::{ToPropertyValue, Tree};
 
+const MEMRSV_ENTRY_SIZE: usize = size_of::<RawMemoryReservation>();
 const EMPTY_FDT_MEMRSV_OFFSET: usize = size_of::<FdtHeader>();
-const EMPTY_FDT_STRUCT_OFFSET: usize = EMPTY_FDT_MEMRSV_OFFSET + size_of::<RawMemoryReservation>();
+const EMPTY_FDT_STRUCT_OFFSET: usize = EMPTY_FDT_MEMRSV_OFFSET + MEMRSV_ENTRY_SIZE;
 const EMPTY_FDT_STRUCT_SIZE: usize = size_of_val(&EMPTY_FDT_TOKENS);
 
 /// Size in bytes of an empty FDT blob created by [`FdtMut::create`].
@@ -182,6 +184,96 @@ impl<B: FdtBuffer> FdtMut<B> {
         Fdt {
             data: self.data.data(),
         }
+    }
+
+    /// Sets the physical ID of the system's boot CPU in the FDT header.
+    pub fn set_boot_cpuid_phys(&mut self, boot_cpuid_phys: u32) {
+        self.header_mut().boot_cpuid_phys.set(boot_cpuid_phys);
+    }
+
+    /// Appends `reservation` to the memory reservation block.
+    ///
+    /// Reuses padding between the reservation terminator and `dt_struct` if
+    /// there is room; otherwise shifts `dt_struct` and `dt_strings` right by
+    /// one entry. Leaves the FDT unchanged on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`BufferError`] if growing the buffer fails or if the
+    /// resulting FDT size exceeds `u32::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `FdtMut` was constructed using an `*_unchecked` constructor
+    /// with an invalid FDT blob.
+    pub fn add_memory_reservation(
+        &mut self,
+        reservation: MemoryReservation,
+    ) -> Result<(), BufferError> {
+        let term_off = self.mem_rsvmap_terminator_offset();
+        let header = self.as_read_only().header();
+        let off_dt_struct_u32 = header.off_dt_struct();
+        let off_dt_strings_u32 = header.off_dt_strings();
+        let off_dt_struct = off_dt_struct_u32 as usize;
+        let off_dt_strings = off_dt_strings_u32 as usize;
+        let size_dt_strings = header.size_dt_strings() as usize;
+
+        if term_off + 2 * MEMRSV_ENTRY_SIZE > off_dt_struct {
+            let strings_end = off_dt_strings + size_dt_strings;
+            let required_size = (strings_end as u64).saturating_add(MEMRSV_ENTRY_SIZE as u64);
+            self.ensure_totalsize(required_size)?;
+
+            self.data.data_mut().copy_within(
+                off_dt_struct..strings_end,
+                off_dt_struct + MEMRSV_ENTRY_SIZE,
+            );
+
+            let rsv_u32 = u32::try_from(MEMRSV_ENTRY_SIZE).expect("reservation size fits in u32");
+            let header = self.header_mut();
+            header.off_dt_struct.set(off_dt_struct_u32 + rsv_u32);
+            header.off_dt_strings.set(off_dt_strings_u32 + rsv_u32);
+        }
+
+        let data = self.data.data_mut();
+        data[term_off..term_off + MEMRSV_ENTRY_SIZE]
+            .copy_from_slice(reservation.to_raw().as_bytes());
+        data[term_off + MEMRSV_ENTRY_SIZE..term_off + 2 * MEMRSV_ENTRY_SIZE]
+            .copy_from_slice(RawMemoryReservation::TERMINATOR.as_bytes());
+        Ok(())
+    }
+
+    /// Removes and returns the memory reservation at `index`, or `None` if
+    /// `index` is out of bounds.
+    ///
+    /// Does not move `dt_struct`; the freed entry becomes padding before it
+    /// that subsequent [`Self::add_memory_reservation`] calls can reuse or
+    /// [`Self::compact`] can reclaim.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `FdtMut` was constructed using an `*_unchecked` constructor
+    /// with an invalid FDT blob.
+    pub fn remove_memory_reservation(&mut self, index: usize) -> Option<MemoryReservation> {
+        let fdt = self.as_read_only();
+        let off_mem_rsvmap = fdt.header().off_mem_rsvmap() as usize;
+        let mut iter = fdt.memory_reservations();
+        let removed = iter.nth(index)?;
+
+        let entry_off = off_mem_rsvmap + index * MEMRSV_ENTRY_SIZE;
+        let term_off = entry_off + (1 + iter.count()) * MEMRSV_ENTRY_SIZE;
+
+        let data = self.data.data_mut();
+        data.copy_within(
+            entry_off + MEMRSV_ENTRY_SIZE..term_off + MEMRSV_ENTRY_SIZE,
+            entry_off,
+        );
+        Some(removed)
+    }
+
+    fn mem_rsvmap_terminator_offset(&self) -> usize {
+        let fdt = self.as_read_only();
+        fdt.header().off_mem_rsvmap() as usize
+            + fdt.memory_reservations().count() * MEMRSV_ENTRY_SIZE
     }
 
     /// Returns the root node of the device tree.
@@ -381,11 +473,11 @@ impl<B: FdtBuffer> FdtMut<B> {
         Ok(())
     }
 
-    /// Compacts the device tree by removing all NOP tags.
+    /// Compacts the device tree.
     ///
-    /// This method shifts the structure block to overwrite NOP tags, shifts the
-    /// strings block to start immediately after the compacted structure block,
-    /// and truncates the underlying buffer to the new total size.
+    /// This removes all NOP tags, shifts `dt_struct` and `dt_strings` to
+    /// reclaim any padding, and truncates the underlying buffer to the new
+    /// total size.
     ///
     /// If there is any data stored in the free space after the strings block,
     /// it will be lost.
@@ -415,42 +507,43 @@ impl<B: FdtBuffer> FdtMut<B> {
     /// ```
     pub fn compact(&mut self) {
         let header = self.as_read_only().header();
-        let off_dt_struct = header.off_dt_struct() as usize;
+        let off_dt_struct_u32 = header.off_dt_struct();
+        let off_dt_struct = off_dt_struct_u32 as usize;
         let size_dt_struct = header.size_dt_struct() as usize;
         let off_dt_strings = header.off_dt_strings() as usize;
         let size_dt_strings = header.size_dt_strings() as usize;
 
-        let mut read_offset = off_dt_struct;
-        let mut write_offset = off_dt_struct;
+        let new_off_dt_struct = self.mem_rsvmap_terminator_offset() + MEMRSV_ENTRY_SIZE;
         let struct_end = off_dt_struct + size_dt_struct;
+        let mut cursor = RawCursor::new(off_dt_struct_u32);
+        let mut write_offset = new_off_dt_struct;
+        let mut run_start = off_dt_struct;
 
-        while read_offset < struct_end {
-            let token = self
-                .as_read_only()
-                .read_token(read_offset)
-                .expect("valid FDT token");
-            let chunk_len = token_chunk_len(self.as_read_only(), read_offset, token);
-
-            if token != FdtToken::Nop {
-                if write_offset != read_offset {
-                    self.data
-                        .data_mut()
-                        .copy_within(read_offset..read_offset + chunk_len, write_offset);
+        while cursor.offset() < struct_end {
+            let prev_end = cursor.offset();
+            if cursor
+                .skip_nops_up_to(self.as_read_only(), struct_end - prev_end)
+                .expect("Fdt should be valid")
+                > 0
+            {
+                self.copy_compacted_run(run_start, prev_end, &mut write_offset);
+                run_start = cursor.offset();
+                if cursor.offset() >= struct_end {
+                    break;
                 }
-                write_offset += chunk_len;
             }
 
-            read_offset += chunk_len;
-
-            if token == FdtToken::End {
+            let event = cursor
+                .next(self.as_read_only())
+                .expect("Fdt should be valid");
+            if matches!(event, RawFdtEvent::End(_)) {
                 break;
             }
         }
+        self.copy_compacted_run(run_start, cursor.offset(), &mut write_offset);
 
-        let new_size_dt_struct = write_offset - off_dt_struct;
-        let bytes_saved = size_dt_struct - new_size_dt_struct;
-
-        if bytes_saved == 0 {
+        let new_size_dt_struct = write_offset - new_off_dt_struct;
+        if new_off_dt_struct == off_dt_struct && new_size_dt_struct == size_dt_struct {
             return;
         }
 
@@ -464,6 +557,9 @@ impl<B: FdtBuffer> FdtMut<B> {
 
         // Update header
         let header = self.header_mut();
+        header
+            .off_dt_struct
+            .set(u32::try_from(new_off_dt_struct).expect("struct offset should fit in u32"));
         header
             .size_dt_struct
             .set(u32::try_from(new_size_dt_struct).expect("struct size should fit in u32"));
@@ -479,6 +575,18 @@ impl<B: FdtBuffer> FdtMut<B> {
         self.data
             .try_resize(new_totalsize as usize)
             .expect("shrinking is infallible");
+    }
+
+    fn copy_compacted_run(&mut self, run_start: usize, run_end: usize, write_offset: &mut usize) {
+        let run_len = run_end - run_start;
+        if run_len > 0 {
+            if *write_offset != run_start {
+                self.data
+                    .data_mut()
+                    .copy_within(run_start..run_end, *write_offset);
+            }
+            *write_offset += run_len;
+        }
     }
 
     fn header_mut(&mut self) -> &mut FdtHeader {
@@ -688,26 +796,5 @@ impl<'a, const N: usize> From<FdtMut<&'a mut [u8; N]>> for Fdt<'a> {
     fn from(fdt: FdtMut<&'a mut [u8; N]>) -> Self {
         let len = fdt.data.data().len();
         Self::new_unchecked(&fdt.data[..len])
-    }
-}
-
-fn token_chunk_len(fdt: Fdt<'_>, offset: usize, token: FdtToken) -> usize {
-    match token {
-        FdtToken::Nop | FdtToken::EndNode | FdtToken::End => FDT_TAGSIZE,
-        FdtToken::BeginNode => {
-            let name_start = offset + FDT_TAGSIZE;
-            let name_end = fdt.find_string_end(name_start).expect("valid node name");
-            Fdt::align_tag_offset(name_end) - offset
-        }
-        FdtToken::Prop => {
-            let (val_len_bytes, _) = big_endian::U32::ref_from_prefix(
-                fdt.data_at_offset(offset + FDT_TAGSIZE)
-                    .expect("valid property length offset"),
-            )
-            .expect("valid property length");
-            let val_len = val_len_bytes.get() as usize;
-            let prop_end = offset + 3 * FDT_TAGSIZE + val_len;
-            Fdt::align_tag_offset(prop_end) - offset
-        }
     }
 }

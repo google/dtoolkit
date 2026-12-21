@@ -10,9 +10,14 @@ version: 2
 
 updates:
   - package-ecosystem: cargo
-    directory: /
+    directories:
+      - /
+      - /benchmarks
+      - /fuzz
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     groups:
       dependencies:
         update-types:
@@ -23,6 +28,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     groups:
       dependencies:
         patterns:

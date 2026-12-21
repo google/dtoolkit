@@ -12,47 +12,73 @@ use core::fmt::{Display, Formatter};
 use zerocopy::IntoBytes;
 
 use crate::error::FdtMutError;
-use crate::fdt::node::InnerChildIter;
 use crate::fdt::node::private::FdtChildIter;
-use crate::fdt::property::{FdtPropIter, InnerPropIter};
+use crate::fdt::property::FdtPropIter;
+use crate::fdt::raw::{RawCursor, RawProperty, RawSubtreeCursor};
 use crate::fdt::{
     FDT_BEGIN_NODE, FDT_END_NODE, FDT_TAGSIZE, Fdt, FdtNode, FdtProperty, FdtPropertyHeader,
-    NameValidation,
 };
 use crate::fdt_mut::buffer::FdtBuffer;
 use crate::fdt_mut::property::FdtPropMutIter;
 use crate::fdt_mut::{FdtMut, FdtPropertyMut};
 use crate::standard::{AddressSpaceProperties, NodeStandard};
-use crate::util::impl_read_only_node_methods;
-use crate::{Node, Property, ToPropertyValue, Tree};
+use crate::util::{ChildNameQuery, impl_read_only_node_methods};
+use crate::{Node, ToPropertyValue, Tree};
 
 /// A mutable device tree node.
 #[derive(Debug)]
 pub struct FdtNodeMut<'a, B: FdtBuffer> {
     pub(crate) data: &'a mut FdtMut<B>,
-    pub(crate) offset: usize,
+    pub(crate) offset: u32,
     pub(crate) parent_address_space: AddressSpaceProperties,
 }
 
+#[derive(Debug)]
+enum PropSearch {
+    Found(RawProperty),
+    End(RawCursor),
+}
+
+#[derive(Debug)]
+enum ChildSearch {
+    Found(u32),
+    End(u32),
+}
+
 impl<B: FdtBuffer> FdtNodeMut<'_, B> {
-    /// Returns a mutable property by its name.
-    pub fn property_mut(&mut self, name: &str) -> Option<FdtPropertyMut<'_, B>> {
-        let mut props = self.properties_mut();
-        while let Some(prop) = props.next() {
-            if prop.name() == name {
-                return Some(FdtPropertyMut {
-                    prop_offset: prop.prop_offset,
-                    value_offset: prop.value_offset,
-                    len: prop.len,
-                    nameoff: prop.nameoff,
-                    data: self.data,
-                });
+    /// Finds property `name`, or returns the cursor at the end of the property
+    /// section.
+    fn find_raw_property(&self, name: &str) -> PropSearch {
+        let fdt = self.data.as_read_only();
+        let mut cursor = RawCursor::node_body(fdt, self.offset).expect("Fdt should be valid");
+        while let Some(prop) = cursor.next_property(fdt).expect("Fdt should be valid") {
+            if prop.name(fdt) == name {
+                return PropSearch::Found(prop);
             }
         }
-        None
+        PropSearch::End(cursor)
     }
 
-    /// Returns a mutable child node by its name.
+    /// Returns a mutable property by its name.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the FDT is not valid.
+    pub fn property_mut(&mut self, name: &str) -> Option<FdtPropertyMut<'_, B>> {
+        match self.find_raw_property(name) {
+            PropSearch::Found(raw) => Some(FdtPropertyMut::new(self.data, raw)),
+            PropSearch::End(_) => None,
+        }
+    }
+
+    /// Returns a mutable child node by its name (matching the rules of
+    /// [`Node::child`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the FDT is not valid.
     ///
     /// # Examples
     ///
@@ -68,17 +94,76 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// assert_eq!(child.name(), "c");
     /// ```
     pub fn child_mut(&mut self, name: &str) -> Option<FdtNodeMut<'_, B>> {
-        let mut children = self.children_mut();
-        while let Some(child) = children.next() {
-            if child.name() == name {
-                return Some(FdtNodeMut {
-                    offset: child.offset,
-                    parent_address_space: child.parent_address_space,
-                    data: self.data,
-                });
-            }
+        match self.find_raw_child(name) {
+            ChildSearch::Found(offset) => Some(FdtNodeMut {
+                offset,
+                parent_address_space: self.as_read_only().address_space(),
+                data: self.data,
+            }),
+            ChildSearch::End(_) => None,
         }
-        None
+    }
+
+    /// Returns a [`ChildEntry`] for in-place lookup or insertion of child
+    /// `name`.
+    ///
+    /// Lookup follows [`Node::child`] matching rules: a `name` without a unit
+    /// address matches the first child with that base name (e.g. `"cpu"`
+    /// matches `"cpu@0"` even if `"cpu@1"` also exists, so a plain `"cpu"`
+    /// cannot be inserted while any `"cpu@*"` exists).
+    ///
+    /// # Performance
+    ///
+    /// Performs a linear scan over this node's properties and child subtrees to
+    /// locate `name` or the end of the node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Node;
+    /// use dtoolkit::fdt_mut::{ChildEntry, EMPTY_FDT_SIZE, FdtMut};
+    ///
+    /// let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// match root.child_entry("chosen") {
+    ///     ChildEntry::Occupied(_) => unreachable!(),
+    ///     ChildEntry::Vacant(entry) => {
+    ///         let mut chosen = entry.insert().unwrap();
+    ///         chosen.add_property("bootargs", "ok").unwrap();
+    ///     }
+    /// }
+    /// assert!(root.child("chosen").is_some());
+    /// ```
+    #[must_use]
+    pub fn child_entry<'n>(&mut self, name: &'n str) -> ChildEntry<'_, 'n, B> {
+        let parent_address_space = self.as_read_only().address_space();
+        match self.find_raw_child(name) {
+            ChildSearch::Found(offset) => ChildEntry::Occupied(FdtNodeMut {
+                data: self.data,
+                offset,
+                parent_address_space,
+            }),
+            ChildSearch::End(insert_offset) => ChildEntry::Vacant(VacantChildEntry {
+                data: self.data,
+                insert_offset,
+                parent_address_space,
+                name,
+            }),
+        }
+    }
+
+    fn find_raw_child(&self, name: &str) -> ChildSearch {
+        let query = ChildNameQuery::new(name);
+        let mut children = self.as_read_only().children();
+        match children.find(|child| query.matches(child.name())) {
+            Some(child) => ChildSearch::Found(child.offset),
+            None => ChildSearch::End(children.end_offset().expect("iterator is exhausted")),
+        }
     }
 
     /// Adds a new property to this node.
@@ -106,16 +191,10 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         if !crate::validate::is_valid_property_name(name, false) {
             return Err(FdtMutError::InvalidPropertyName);
         }
-        if self.property(name).is_some() {
+        let PropSearch::End(cursor) = self.find_raw_property(name) else {
             return Err(FdtMutError::DuplicateProperty);
-        }
-        let fdt = self.as_read_only().fdt;
-        let mut offset = self.offset + FDT_TAGSIZE;
-        let name_end = fdt.find_string_end(offset).expect("valid node name");
-        offset = Fdt::align_tag_offset(name_end);
-        let insert_offset = fdt
-            .skip_props(offset, NameValidation::Skip)
-            .expect("Fdt should be valid");
+        };
+        let insert_offset = cursor.offset();
 
         let val_len = value.property_value_len();
         let padded_val_len_u64 = (val_len as u64)
@@ -129,23 +208,27 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
             .insert_dt_struct_and_string(insert_offset, required_space, name)?;
         let padded_val_len = Fdt::align_tag_offset(val_len);
 
+        let val_len_u32 = u32::try_from(val_len).expect("len fits in u32");
+        let raw = RawProperty::new(
+            self.data.as_read_only(),
+            cursor.offset_u32(),
+            nameoff,
+            val_len_u32,
+        )
+        .expect("buffer was resized to fit property");
         let data = self.data.data_mut();
-        let header =
-            FdtPropertyHeader::new(u32::try_from(val_len).expect("len fits in u32"), nameoff);
+        let header = FdtPropertyHeader::new(val_len_u32, nameoff);
         data[insert_offset..insert_offset + size_of::<FdtPropertyHeader>()]
             .copy_from_slice(header.as_bytes());
 
-        let val_offset = insert_offset + size_of::<FdtPropertyHeader>();
-        self.data
-            .write_property_value_with_padding(&value, val_len, padded_val_len, val_offset);
+        self.data.write_property_value_with_padding(
+            &value,
+            val_len,
+            padded_val_len,
+            raw.value_offset(),
+        );
 
-        Ok(FdtPropertyMut {
-            prop_offset: insert_offset,
-            value_offset: val_offset,
-            len: val_len,
-            nameoff: nameoff as usize,
-            data: self.data,
-        })
+        Ok(FdtPropertyMut::new(self.data, raw))
     }
 
     /// Removes a property from this node by its name.
@@ -215,43 +298,53 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// assert!(parent.child("new-child").is_some());
     /// ```
     pub fn add_child(&mut self, name: &str) -> Result<FdtNodeMut<'_, B>, FdtMutError> {
-        if name.is_empty() || !crate::validate::is_valid_node_name(name, false) {
-            return Err(FdtMutError::InvalidNodeName);
+        match self.child_entry(name) {
+            ChildEntry::Occupied(_) => Err(FdtMutError::DuplicateNode),
+            ChildEntry::Vacant(entry) => entry.insert(),
         }
-        if self.child(name).is_some() {
-            return Err(FdtMutError::DuplicateNode);
+    }
+
+    /// Returns a mutable handle to an existing child matching `name`, or adds
+    /// a new empty child named `name`.
+    ///
+    /// Equivalent to
+    /// [`self.child_entry(name).or_insert()`](ChildEntry::or_insert). See
+    /// [`Self::child_entry`] for unit-address matching rules.
+    ///
+    /// # Performance
+    ///
+    /// Performs a linear scan over this node's properties and child subtrees to
+    /// locate `name` or the end of the node. If no matching child exists,
+    /// inserting the new child shifts the data placed after the insertion point
+    /// in time linear in the buffer size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidNodeName`] if `name` is empty or invalid,
+    /// or [`FdtMutError::Resize`] if resizing the buffer fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::Node;
+    /// use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtMut};
+    ///
+    /// let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    /// let mut root = fdt.root_mut();
+    /// assert_eq!(root.find_or_add_child("chosen").unwrap().name(), "chosen");
+    /// assert_eq!(root.find_or_add_child("chosen").unwrap().name(), "chosen");
+    /// assert_eq!(root.children().count(), 1);
+    /// ```
+    pub fn find_or_add_child(&mut self, name: &str) -> Result<FdtNodeMut<'_, B>, FdtMutError> {
+        match self.child_entry(name) {
+            ChildEntry::Occupied(node) => Ok(node),
+            ChildEntry::Vacant(entry) => entry.insert(),
         }
-
-        let node = self.as_read_only();
-        let parent_address_space = node.address_space();
-        let insert_offset = node
-            .fdt
-            .next_sibling_offset(self.offset)
-            .expect("Fdt should be valid")
-            - FDT_TAGSIZE;
-
-        let required_space = (name.len() + 1).next_multiple_of(FDT_TAGSIZE) + 2 * FDT_TAGSIZE;
-        self.data
-            .shift_dt_struct(insert_offset, required_space as u64)?;
-
-        let slot = &mut self.data.data_mut()[insert_offset..insert_offset + required_space];
-        slot.fill(0);
-        FDT_BEGIN_NODE
-            .to_be_bytes()
-            .write_to_prefix(slot)
-            .expect("slot is large enough");
-        name.write_to_prefix(&mut slot[FDT_TAGSIZE..])
-            .expect("slot is large enough");
-        FDT_END_NODE
-            .to_be_bytes()
-            .write_to_suffix(slot)
-            .expect("slot is large enough");
-
-        Ok(FdtNodeMut {
-            offset: insert_offset,
-            parent_address_space,
-            data: self.data,
-        })
     }
 
     /// Removes a child node by its name.
@@ -324,34 +417,32 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
     /// is not valid.
     pub fn remove(self) -> Result<(), FdtMutError> {
         let fdt = self.data.as_read_only();
-        let start = self.offset;
-        if start == fdt.root().offset {
+        if self.offset == fdt.root().offset {
             return Err(FdtMutError::RemoveRootNode);
         }
-        let end = fdt
-            .next_sibling_offset(self.offset)
+        let end_offset = RawSubtreeCursor::new(self.offset)
+            .end_offset(fdt)
             .expect("Fdt should be valid");
 
-        self.data.replace_with_nops(start, end);
+        self.data
+            .replace_with_nops(self.offset as usize, end_offset);
         Ok(())
     }
 
     /// Returns a mutable iterator over the properties of this node.
     pub fn properties_mut(&mut self) -> FdtPropMutIter<'_, B> {
-        FdtPropMutIter {
-            inner: InnerPropIter::new(self.offset),
-            data: self.data,
-        }
+        FdtPropMutIter::new(self.data, self.offset)
     }
 
     /// Returns a mutable iterator over the children of this node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the FDT is not valid.
     pub fn children_mut(&mut self) -> private::FdtChildMutIter<'_, B> {
         let address_space = self.as_read_only().address_space();
-        private::FdtChildMutIter {
-            inner: InnerChildIter::new(self.offset),
-            parent_address_space: address_space,
-            data: self.data,
-        }
+        private::FdtChildMutIter::new(self.data, self.offset, address_space)
     }
 
     /// Returns a read only view of this node.
@@ -377,6 +468,13 @@ impl<B: FdtBuffer> FdtNodeMut<'_, B> {
         self.as_read_only().offset()
     }
 
+    /// Returns the `#address-cells` and `#size-cells` properties of this
+    /// node's parent node.
+    #[must_use]
+    pub fn parent_address_space(&self) -> AddressSpaceProperties {
+        self.parent_address_space
+    }
+
     impl_read_only_node_methods!(
         node = FdtNode<'_>,
         property = FdtProperty<'_>,
@@ -391,8 +489,124 @@ impl<B: FdtBuffer> Display for FdtNodeMut<'_, B> {
     }
 }
 
+/// A view into a single child node in an [`FdtNodeMut`], which may either be
+/// occupied or vacant.
+///
+/// Returned by [`FdtNodeMut::child_entry`].
+#[derive(Debug)]
+pub enum ChildEntry<'a, 'n, B: FdtBuffer> {
+    /// An existing child node.
+    Occupied(FdtNodeMut<'a, B>),
+    /// A vacant child node slot.
+    Vacant(VacantChildEntry<'a, 'n, B>),
+}
+
+impl<'a, B: FdtBuffer> ChildEntry<'a, '_, B> {
+    /// Returns the name of this child entry (the matched child's full name if
+    /// occupied, or the requested name if vacant).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Occupied(node) => node.name(),
+            Self::Vacant(entry) => entry.name(),
+        }
+    }
+
+    /// Ensures the child node exists by inserting an empty child if vacant,
+    /// and returns a mutable handle to it.
+    ///
+    /// # Performance
+    ///
+    /// If the entry is vacant, inserting the child shifts the data placed after
+    /// the insertion point in time linear in the buffer size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidNodeName`] if vacant and the name is empty
+    /// or invalid, or [`FdtMutError::Resize`] if resizing the buffer fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn or_insert(self) -> Result<FdtNodeMut<'a, B>, FdtMutError> {
+        match self {
+            Self::Occupied(node) => Ok(node),
+            Self::Vacant(entry) => entry.insert(),
+        }
+    }
+}
+
+/// A view into a vacant child node slot in an [`FdtNodeMut`].
+///
+/// Part of [`ChildEntry`].
+#[derive(Debug)]
+pub struct VacantChildEntry<'a, 'n, B: FdtBuffer> {
+    data: &'a mut FdtMut<B>,
+    insert_offset: u32,
+    parent_address_space: AddressSpaceProperties,
+    name: &'n str,
+}
+
+impl<'a, 'n, B: FdtBuffer> VacantChildEntry<'a, 'n, B> {
+    /// Returns the name of the child node to be inserted.
+    #[must_use]
+    pub const fn name(&self) -> &'n str {
+        self.name
+    }
+
+    /// Inserts an empty child node and returns a mutable handle to it.
+    ///
+    /// Leaves the FDT unchanged on error.
+    ///
+    /// # Performance
+    ///
+    /// Inserting a child node shifts the data placed after the insertion point
+    /// in time linear in the buffer size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdtMutError::InvalidNodeName`] if the name is empty or
+    /// invalid, or [`FdtMutError::Resize`] if resizing the buffer fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`FdtMut`] structure was constructed using an
+    /// `*_unchecked` constructor and the existing FDT is not valid.
+    pub fn insert(self) -> Result<FdtNodeMut<'a, B>, FdtMutError> {
+        if self.name.is_empty() || !crate::validate::is_valid_node_name(self.name, false) {
+            return Err(FdtMutError::InvalidNodeName);
+        }
+
+        let insert_offset = self.insert_offset as usize;
+        let required_space = Fdt::align_tag_offset(self.name.len() + 1) + 2 * FDT_TAGSIZE;
+        self.data
+            .shift_dt_struct(insert_offset, required_space as u64)?;
+
+        let slot = &mut self.data.data_mut()[insert_offset..insert_offset + required_space];
+        slot.fill(0);
+        FDT_BEGIN_NODE
+            .to_be_bytes()
+            .write_to_prefix(slot)
+            .expect("slot is large enough");
+        self.name
+            .write_to_prefix(&mut slot[FDT_TAGSIZE..])
+            .expect("slot is large enough");
+        FDT_END_NODE
+            .to_be_bytes()
+            .write_to_suffix(slot)
+            .expect("slot is large enough");
+
+        Ok(FdtNodeMut {
+            offset: self.insert_offset,
+            parent_address_space: self.parent_address_space,
+            data: self.data,
+        })
+    }
+}
+
 pub(crate) mod private {
-    use crate::fdt::node::InnerChildIter;
+    use crate::fdt::raw::CursorState;
     use crate::fdt_mut::buffer::FdtBuffer;
     use crate::fdt_mut::{FdtMut, FdtNodeMut};
     use crate::standard::AddressSpaceProperties;
@@ -400,22 +614,33 @@ pub(crate) mod private {
     /// A mutable iterator over the children of a device tree node.
     #[derive(Debug)]
     pub struct FdtChildMutIter<'a, B: FdtBuffer> {
-        pub(crate) data: &'a mut FdtMut<B>,
-        pub(crate) parent_address_space: AddressSpaceProperties,
-        pub(crate) inner: InnerChildIter,
+        data: &'a mut FdtMut<B>,
+        parent_address_space: AddressSpaceProperties,
+        state: CursorState,
     }
 
-    impl<B: FdtBuffer> FdtChildMutIter<'_, B> {
+    impl<'a, B: FdtBuffer> FdtChildMutIter<'a, B> {
+        pub(super) const fn new(
+            data: &'a mut FdtMut<B>,
+            parent_offset: u32,
+            parent_address_space: AddressSpaceProperties,
+        ) -> Self {
+            Self {
+                data,
+                parent_address_space,
+                state: CursorState::Start(parent_offset),
+            }
+        }
+
         /// Returns the next mutable child.
         ///
         /// # Panics
         ///
         /// Panics if the underlying device tree data is invalid.
         pub fn next(&mut self) -> Option<FdtNodeMut<'_, B>> {
-            let fdt = self.data.as_read_only();
-            let node_offset = self.inner.next(fdt)?;
+            let offset = self.state.next_child(self.data.as_read_only())?;
             Some(FdtNodeMut {
-                offset: node_offset,
+                offset,
                 parent_address_space: self.parent_address_space,
                 data: self.data,
             })

@@ -14,6 +14,27 @@ use dtoolkit::standard::{AddressSpaceProperties, NodeStandard};
 use dtoolkit::{Node, Property};
 
 #[test]
+fn boot_cpuid_phys_round_trip() {
+    let mut tree = DeviceTree::new();
+    assert_eq!(tree.boot_cpuid_phys(), 0);
+    assert_eq!(Fdt::new(&tree.to_dtb()).unwrap().boot_cpuid_phys(), 0);
+
+    for cpuid in [0x1234_5678, u32::MAX, 0] {
+        tree.set_boot_cpuid_phys(cpuid);
+        assert_eq!(tree.boot_cpuid_phys(), cpuid);
+        let dtb = tree.to_dtb();
+        let fdt = Fdt::new(&dtb).unwrap();
+        assert_eq!(fdt.boot_cpuid_phys(), cpuid);
+        let restored = DeviceTree::from_fdt(&fdt);
+        assert_eq!(restored, tree);
+        assert_eq!(
+            Fdt::new(&restored.to_dtb()).unwrap().boot_cpuid_phys(),
+            cpuid
+        );
+    }
+}
+
+#[test]
 fn tree_creation() {
     let mut tree = DeviceTree::new();
     tree.root
@@ -329,4 +350,45 @@ fn node_builder_root_and_children() {
     assert_eq!(root.property("flag").unwrap().value(), b"");
     assert_eq!(root.property("reg").unwrap().value().len(), 16);
     assert_eq!(root.children().count(), 2);
+}
+
+#[test]
+fn child_mut_matches_without_unit_address() {
+    let mut tree = DeviceTree::new();
+    tree.root
+        .add_child(DeviceTreeNode::new("serial@1000").unwrap());
+
+    assert_eq!(tree.root.child_mut("serial").unwrap().name(), "serial@1000");
+}
+
+#[test]
+fn child_mut_matches_with_unit_address() {
+    let mut tree = DeviceTree::new();
+    tree.root
+        .add_child(DeviceTreeNode::new("serial@1000").unwrap());
+
+    assert_eq!(
+        tree.root.child_mut("serial@1000").unwrap().name(),
+        "serial@1000"
+    );
+}
+
+#[test]
+fn child_mut_rejects_mismatched_unit_address() {
+    let mut tree = DeviceTree::new();
+    tree.root
+        .add_child(DeviceTreeNode::new("serial@1000").unwrap());
+
+    assert!(tree.root.child_mut("serial@2000").is_none());
+}
+
+#[test]
+fn remove_child_matches_without_unit_address() {
+    let mut tree = DeviceTree::new();
+    tree.root
+        .add_child(DeviceTreeNode::new("serial@1000").unwrap());
+
+    let removed = tree.root.remove_child("serial").unwrap();
+    assert_eq!(removed.name(), "serial@1000");
+    assert!(tree.root.child("serial").is_none());
 }

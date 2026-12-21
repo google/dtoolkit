@@ -6,17 +6,16 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Fuzzer for testing whether arbitrary sequences of `FdtMut` operations panic, leave the
-//! buffer as an invalid FDT, or fail to have their expected observable effect.
+//! Fuzzer for testing whether arbitrary sequences of `FdtMut` operations panic,
+//! leave the buffer as an invalid FDT, or fail to have their expected
+//! observable effect.
 
 #![no_main]
 
 use arbitrary::Arbitrary;
-use dtoolkit::{
-    Node, Property, Tree,
-    fdt::{Fdt, FdtNode, FdtOptions},
-    fdt_mut::FdtMut,
-};
+use dtoolkit::fdt::{Fdt, FdtNode, FdtOptions};
+use dtoolkit::fdt_mut::FdtMut;
+use dtoolkit::{Node, Property, Tree};
 use libfuzzer_sys::fuzz_target;
 
 static BASE_DTB: &[u8] = include_bytes!("../corpus/parse/all.dtb");
@@ -24,8 +23,8 @@ const SPARE_BYTES: usize = 4096;
 const PROPERTY_NAMES: [&str; 5] = ["a", "b", "reg", "compatible", "status"];
 const NODE_NAMES: [&str; 5] = ["a", "b", "cpus", "memory@0", "soc"];
 
-/// Either one of a small set of common names (so that operations frequently collide with
-/// existing items) or an arbitrary string.
+/// Either one of a small set of common names (so that operations frequently
+/// collide with existing items) or an arbitrary string.
 #[derive(Arbitrary, Debug)]
 enum Name {
     Common(u8),
@@ -41,8 +40,9 @@ impl Name {
     }
 }
 
-/// An operation to apply. Existing nodes, properties and children are always picked by index
-/// into the corresponding list, so that operations on existing items are common.
+/// An operation to apply. Existing nodes, properties and children are always
+/// picked by index into the corresponding list, so that operations on existing
+/// items are common.
 #[derive(Arbitrary, Debug)]
 enum Op {
     AddProperty {
@@ -74,10 +74,11 @@ enum Op {
 }
 
 impl Op {
-    /// Applies the operation to `fdt` and checks that it had the expected effect.
+    /// Applies the operation to `fdt` and checks that it had the expected
+    /// effect.
     ///
-    /// `paths` is the list of the paths of all nodes in `fdt`, and is updated whenever a node is
-    /// added or removed.
+    /// `paths` is the list of the paths of all nodes in `fdt`, and is updated
+    /// whenever a node is added or removed.
     fn apply(&self, fdt: &mut FdtMut<&mut [u8]>, paths: &mut Vec<String>) {
         match self {
             Op::AddProperty { node, name, value } => {
@@ -215,16 +216,16 @@ fn pick_path(paths: &[String], index: u8) -> &str {
     &paths[usize::from(index) % paths.len()]
 }
 
-/// Returns the name of the property of `node` with the given index (modulo the number of
-/// properties), or `None` if it has no properties.
+/// Returns the name of the property of `node` with the given index (modulo the
+/// number of properties), or `None` if it has no properties.
 fn nth_property_name(node: &FdtNode, index: u8) -> Option<String> {
     let count = node.properties().count();
     let index = usize::from(index).checked_rem(count)?;
     node.properties().nth(index).map(|p| p.name().to_owned())
 }
 
-/// Returns the name of the child of `node` with the given index (modulo the number of
-/// children), or `None` if it has no children.
+/// Returns the name of the child of `node` with the given index (modulo the
+/// number of children), or `None` if it has no children.
 fn nth_child_name(node: &FdtNode, index: u8) -> Option<String> {
     let count = node.children().count();
     let index = usize::from(index).checked_rem(count)?;

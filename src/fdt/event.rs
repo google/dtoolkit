@@ -8,8 +8,8 @@
 
 //! A flat, single-pass view of the structure block of a device tree.
 
-use super::property::InnerPropIter;
-use super::{FDT_TAGSIZE, Fdt, FdtNode, FdtProperty, FdtToken};
+use super::raw::{RawSubtreeCursor, RawSubtreeEvent};
+use super::{Fdt, FdtNode, FdtProperty};
 
 /// An item of the structure block of a device tree, as returned by
 /// [`FdtNode::events`] and [`Fdt::events`].
@@ -54,37 +54,15 @@ pub enum FdtEvent<'a> {
 /// See [`FdtNode::events`] for details.
 #[derive(Debug, Clone)]
 pub struct FdtEventIter<'a> {
-    inner: InnerEventIter<'a>,
-}
-
-#[derive(Debug, Clone)]
-enum InnerEventIter<'a> {
-    /// The node the iterator started at has not ended yet.
-    Running {
-        fdt: Fdt<'a>,
-        /// The offset of the next token to read, relative to the start of the
-        /// FDT.
-        offset: usize,
-        /// The number of nodes that have started and not yet ended. It is zero
-        /// only before the first node starts.
-        depth: usize,
-        /// Whether an `FDT_PROP` token is allowed at the current position
-        /// (after `FDT_BEGIN_NODE` and before any child).
-        props_allowed: bool,
-    },
-    /// The node the iterator started at has ended.
-    Stopped,
+    fdt: Fdt<'a>,
+    cursor: RawSubtreeCursor,
 }
 
 impl<'a> FdtEventIter<'a> {
     pub(crate) fn new(node: FdtNode<'a>) -> Self {
         Self {
-            inner: InnerEventIter::Running {
-                fdt: node.fdt,
-                offset: node.offset,
-                depth: 0,
-                props_allowed: false,
-            },
+            fdt: node.fdt,
+            cursor: RawSubtreeCursor::new(node.offset),
         }
     }
 }
@@ -93,65 +71,19 @@ impl<'a> Iterator for FdtEventIter<'a> {
     type Item = FdtEvent<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let InnerEventIter::Running {
-            fdt,
-            offset,
-            depth,
-            props_allowed,
-        } = &mut self.inner
-        else {
-            return None;
-        };
-        let fdt = *fdt;
-        loop {
-            let token = fdt.read_token(*offset).expect("Fdt should be valid");
-            match token {
-                FdtToken::BeginNode => {
-                    let tag_offset = *offset;
-                    let name_offset = tag_offset + FDT_TAGSIZE;
-                    let name = fdt
-                        .string_at_offset(name_offset, None)
-                        .expect("Fdt should be valid");
-                    let node_depth = *depth;
-                    *depth += 1;
-                    *props_allowed = true;
-                    // Skip the name and its NUL terminator.
-                    *offset = Fdt::align_tag_offset(name_offset + name.len() + 1);
-                    return Some(FdtEvent::BeginNode {
-                        name,
-                        offset: tag_offset - fdt.header().off_dt_struct() as usize,
-                        depth: node_depth,
-                    });
-                }
-                FdtToken::Prop => {
-                    // A property outside a node or after a child node only
-                    // happens on an unchecked FDT.
-                    assert!(*props_allowed, "Fdt should be valid");
-                    let parsed = InnerPropIter::parse_property(fdt, *offset);
-                    *offset = Fdt::align_tag_offset(parsed.value_offset + parsed.len);
-                    return Some(FdtEvent::Property(FdtProperty {
-                        name: parsed.name,
-                        value: parsed.value,
-                    }));
-                }
-                FdtToken::EndNode => {
-                    // An end before a start only happens on an unchecked FDT.
-                    *depth = depth.checked_sub(1).expect("Fdt should be valid");
-                    *props_allowed = false;
-                    let node_depth = *depth;
-                    if node_depth == 0 {
-                        self.inner = InnerEventIter::Stopped;
-                    } else {
-                        *offset += FDT_TAGSIZE;
-                    }
-                    return Some(FdtEvent::EndNode { depth: node_depth });
-                }
-                FdtToken::Nop => *offset += FDT_TAGSIZE,
-                // `FDT_END` may only follow the end of the root node, and the
-                // iterator stops before reading it.
-                FdtToken::End => panic!("Fdt should be valid"),
-            }
-        }
+        let (event, depth) = self
+            .cursor
+            .next_event(self.fdt)
+            .expect("Fdt should be valid")?;
+        Some(match event {
+            RawSubtreeEvent::BeginNode(node) => FdtEvent::BeginNode {
+                name: node.name(self.fdt),
+                offset: node.offset() - self.fdt.header().off_dt_struct() as usize,
+                depth,
+            },
+            RawSubtreeEvent::Property(prop) => FdtEvent::Property(prop.to_property(self.fdt)),
+            RawSubtreeEvent::EndNode => FdtEvent::EndNode { depth },
+        })
     }
 }
 

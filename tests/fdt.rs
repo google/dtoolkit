@@ -796,7 +796,7 @@ fn build_dtb_with_end_node_first() -> Vec<u8> {
 fn end_node_first_is_rejected() {
     let dtb = build_dtb_with_end_node_first();
     let err = Fdt::new(&dtb).unwrap_err();
-    assert_eq!(err.kind, FdtErrorKind::BadToken(FDT_BEGIN_NODE));
+    assert_eq!(err.kind, FdtErrorKind::BadToken(FDT_END_NODE));
 }
 
 #[test]
@@ -824,6 +824,20 @@ fn build_dtb_with_property_before_root() -> Vec<u8> {
 #[test]
 fn property_before_root_is_rejected() {
     let dtb = build_dtb_with_property_before_root();
+    let err = Fdt::new(&dtb).unwrap_err();
+    assert_eq!(err.kind, FdtErrorKind::BadToken(FDT_PROP));
+}
+
+#[test]
+fn trailing_token_after_root_reports_actual_bad_token() {
+    let mut structure = Vec::new();
+    push_begin_node(&mut structure, "");
+    push_token(&mut structure, FDT_END_NODE);
+    push_begin_node(&mut structure, "extra");
+    push_token(&mut structure, FDT_END_NODE);
+    push_token(&mut structure, FDT_END);
+    let dtb = build_dtb(&structure, &[]);
+
     let err = Fdt::new(&dtb).unwrap_err();
     assert_eq!(err.kind, FdtErrorKind::BadToken(FDT_BEGIN_NODE));
 }

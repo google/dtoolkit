@@ -49,6 +49,7 @@ pub struct DeviceTree {
     pub root: DeviceTreeNode,
     /// The memory reservations for this device tree.
     pub memory_reservations: Vec<MemoryReservation>,
+    boot_cpuid_phys: u32,
 }
 
 impl<'a> Tree<'a> for &'a DeviceTree {
@@ -73,6 +74,7 @@ impl DeviceTree {
         Self {
             root: DeviceTreeNode::new_unchecked(""),
             memory_reservations: Vec::new(),
+            boot_cpuid_phys: 0,
         }
     }
 
@@ -97,7 +99,19 @@ impl DeviceTree {
         DeviceTree {
             root,
             memory_reservations,
+            boot_cpuid_phys: fdt.boot_cpuid_phys(),
         }
+    }
+
+    /// Returns the physical ID of the system's boot CPU.
+    #[must_use]
+    pub fn boot_cpuid_phys(&self) -> u32 {
+        self.boot_cpuid_phys
+    }
+
+    /// Sets the physical ID of the system's boot CPU.
+    pub fn set_boot_cpuid_phys(&mut self, boot_cpuid_phys: u32) {
+        self.boot_cpuid_phys = boot_cpuid_phys;
     }
 
     /// Returns a read-only view of the root node of the device tree.
@@ -130,13 +144,14 @@ impl DeviceTree {
         Tree::find_node(self, path)
     }
 
-    /// Finds a node by its path and returns a mutable reference to it.
+    /// Finds a node by its path and returns a mutable reference to it (matching
+    /// the rules of [`Tree::find_node`]).
     ///
     /// # Performance
     ///
-    /// This method traverses the device tree, but since child lookup is a
-    /// constant-time operation, performance is linear in the number of path
-    /// segments.
+    /// Linear in the number of path segments when all segments include unit
+    /// addresses; otherwise each segment without a unit-address is linear in
+    /// the number of children.
     ///
     /// # Examples
     ///
@@ -158,13 +173,7 @@ impl DeviceTree {
             return Some(current_node);
         }
         for component in path.split('/').filter(|s| !s.is_empty()) {
-            current_node = if component.contains('@') {
-                current_node.child_mut(component)?
-            } else {
-                current_node
-                    .children_mut()
-                    .find(|child| child.name_without_address() == component)?
-            };
+            current_node = current_node.child_mut(component)?;
         }
         Some(current_node)
     }

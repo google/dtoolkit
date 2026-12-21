@@ -73,7 +73,7 @@ pub enum FdtErrorKind {
     /// The header failed validation.
     #[error("FDT header has failed validation: {0}")]
     InvalidHeader(&'static str),
-    /// An invalid token was encountered.
+    /// An invalid or unexpected token was encountered.
     #[error("Bad FDT token: {0:#x}")]
     BadToken(u32),
     /// A read from data at invalid offset was attempted.

@@ -43,6 +43,31 @@ information on using pull requests.
 * All `unsafe` code must be tested. The CI suite includes Miri to detect any
   undefined behavior.
 
+### Fuzzing
+
+Fuzzing helps prevent unexpected panics and ensures correct behavior on
+unexpected inputs. The project uses `cargo-fuzz`, which is not part of the
+default Rust installation.  It is recommended to run the relevant fuzzer for a
+while before pushing a change.
+
+Install `cargo-fuzz` with:
+
+```sh
+cargo +nightly install cargo-fuzz
+```
+
+Run a fuzz target by name from the repository root:
+
+```sh
+cargo +nightly fuzz run <fuzzer name>
+```
+
+For example, to run the `parse` fuzzer:
+
+```sh
+cargo +nightly fuzz run parse
+```
+
 ## Releasing a new version
 
 This project uses [git-cliff](https://git-cliff.org/) to generate changelogs.

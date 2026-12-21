@@ -8,7 +8,8 @@
 
 use dtoolkit::error::{BufferError, FdtErrorKind, FdtMutError};
 use dtoolkit::fdt::{Fdt, FdtOptions};
-use dtoolkit::fdt_mut::{EMPTY_FDT_SIZE, FdtBuffer, FdtMut};
+use dtoolkit::fdt_mut::{ChildEntry, EMPTY_FDT_SIZE, FdtBuffer, FdtMut};
+use dtoolkit::memreserve::MemoryReservation;
 use dtoolkit::standard::AddressSpaceProperties;
 use dtoolkit::{Node, Property, ToPropertyValue, Tree};
 #[cfg(feature = "alloc")]
@@ -20,10 +21,31 @@ mod common;
 
 use common::{FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, build_dtb, push_token};
 
+const MEMRSV_ENTRY_SIZE: usize = 16;
+
 fn dtb_in_array<const N: usize>(dtb: &[u8]) -> [u8; N] {
     let mut buf = [0u8; N];
     buf[..dtb.len()].copy_from_slice(dtb);
     buf
+}
+
+fn assert_valid<B: FdtBuffer>(fdt: &FdtMut<B>) {
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn set_boot_cpuid_phys() {
+    let dtb = include_bytes!("dtb/test_props.dtb");
+    let mut data = *dtb;
+    for cpuid in [0x1234_5678, u32::MAX, 0] {
+        let mut fdt = FdtMut::new(data.as_mut_slice()).unwrap();
+        fdt.set_boot_cpuid_phys(cpuid);
+        assert_eq!(fdt.as_read_only().boot_cpuid_phys(), cpuid);
+        assert_eq!(Fdt::new(&data).unwrap().boot_cpuid_phys(), cpuid);
+        assert_eq!(&data[28..32], &cpuid.to_be_bytes());
+        assert_eq!(&data[..28], &dtb[..28]);
+        assert_eq!(&data[32..], &dtb[32..]);
+    }
 }
 
 #[test]
@@ -1340,4 +1362,393 @@ fn create_out_of_space_leaves_buffer_unchanged() {
         FdtMut::create(heapless::Vec::<u8, { EMPTY_FDT_SIZE - 1 }>::new()).unwrap_err(),
         EMPTY_FDT_SIZE - 1,
     );
+}
+
+#[test]
+fn node_mut_parent_address_space() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_props.dtb")).unwrap();
+    let node = fdt.find_node_mut("/standard-props").unwrap();
+    assert_eq!(
+        node.parent_address_space(),
+        AddressSpaceProperties {
+            address_cells: 2,
+            size_cells: 2,
+        }
+    );
+}
+
+#[test]
+fn child_mut_matches_without_unit_address() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+    assert_eq!(root.child_mut("child2").unwrap().name(), "child2@42");
+}
+
+#[test]
+fn child_mut_matches_with_unit_address() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+    assert_eq!(root.child_mut("child2@42").unwrap().name(), "child2@42");
+}
+
+#[test]
+fn child_mut_rejects_mismatched_unit_address() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+    assert!(root.child_mut("child2@99").is_none());
+}
+
+#[test]
+fn remove_child_matches_without_unit_address() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+    assert!(root.remove_child("child2"));
+    assert!(root.child("child2").is_none());
+}
+
+#[test]
+fn add_memory_reservation_appends_entries() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    fdt.root_mut().add_property("kept", "ok").unwrap();
+    let base_len = fdt.as_read_only().data().len();
+
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    let r1 = MemoryReservation::new(0x4000, 0x1000).unwrap();
+    fdt.add_memory_reservation(r0).unwrap();
+    fdt.add_memory_reservation(r1).unwrap();
+
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(ro.data().len(), base_len + 2 * MEMRSV_ENTRY_SIZE);
+    assert_eq!(ro.memory_reservations().collect::<Vec<_>>(), vec![r0, r1]);
+    assert_eq!(
+        ro.root().property("kept").unwrap().value_as::<&str>(),
+        Ok("ok")
+    );
+}
+
+#[test]
+fn add_memory_reservation_out_of_space_preserves_blob() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE]).unwrap();
+    let snapshot = fdt.as_read_only().data().to_vec();
+
+    assert!(matches!(
+        fdt.add_memory_reservation(MemoryReservation::new(0x1000, 0x2000).unwrap()),
+        Err(BufferError::OutOfSpace { .. })
+    ));
+    assert_eq!(fdt.as_read_only().data(), snapshot.as_slice());
+}
+
+#[test]
+fn remove_memory_reservation_out_of_bounds_returns_none() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+
+    fdt.add_memory_reservation(r0).unwrap();
+    let snapshot = fdt.as_read_only().data().to_vec();
+
+    assert_eq!(fdt.remove_memory_reservation(1), None);
+    assert_eq!(fdt.as_read_only().data(), snapshot.as_slice());
+    assert_eq!(
+        fdt.as_read_only().memory_reservations().collect::<Vec<_>>(),
+        vec![r0]
+    );
+}
+
+#[test]
+fn remove_memory_reservation_shifts_following_entries() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    let r1 = MemoryReservation::new(0x4000, 0x1000).unwrap();
+    let r2 = MemoryReservation::new(0x8000, 0x3000).unwrap();
+
+    fdt.add_memory_reservation(r0).unwrap();
+    fdt.add_memory_reservation(r1).unwrap();
+    fdt.add_memory_reservation(r2).unwrap();
+    let len_with_three = fdt.as_read_only().data().len();
+
+    assert_eq!(fdt.remove_memory_reservation(1), Some(r1));
+    assert_eq!(fdt.as_read_only().data().len(), len_with_three);
+    assert_eq!(
+        fdt.as_read_only().memory_reservations().collect::<Vec<_>>(),
+        vec![r0, r2]
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn add_memory_reservation_reuses_freed_slot() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    let r1 = MemoryReservation::new(0x4000, 0x1000).unwrap();
+    let r2 = MemoryReservation::new(0x8000, 0x3000).unwrap();
+
+    fdt.add_memory_reservation(r0).unwrap();
+    fdt.add_memory_reservation(r1).unwrap();
+    let len_with_two = fdt.as_read_only().data().len();
+    assert_eq!(fdt.remove_memory_reservation(0), Some(r0));
+    fdt.add_memory_reservation(r2).unwrap();
+
+    assert_eq!(fdt.as_read_only().data().len(), len_with_two);
+    assert_eq!(
+        fdt.as_read_only().memory_reservations().collect::<Vec<_>>(),
+        vec![r1, r2]
+    );
+    assert!(Fdt::new(fdt.as_read_only().data()).is_ok());
+}
+
+#[test]
+fn compact_reclaims_memreserve_gap() {
+    let mut fdt = FdtMut::create([0u8; EMPTY_FDT_SIZE + 128]).unwrap();
+    fdt.root_mut().add_property("kept", "ok").unwrap();
+    let base_len = fdt.as_read_only().data().len();
+
+    let r0 = MemoryReservation::new(0x1000, 0x2000).unwrap();
+    fdt.add_memory_reservation(r0).unwrap();
+    assert_eq!(fdt.remove_memory_reservation(0), Some(r0));
+    fdt.compact();
+
+    let ro = Fdt::new(fdt.as_read_only().data()).unwrap();
+    assert_eq!(ro.data().len(), base_len);
+    assert_eq!(ro.memory_reservations().count(), 0);
+    assert_eq!(
+        ro.root().property("kept").unwrap().value_as::<&str>(),
+        Ok("ok")
+    );
+}
+
+#[test]
+fn child_entry_occupied_matches_exact_name() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+
+    let entry = root.child_entry("child2@42");
+
+    assert_eq!(entry.name(), "child2@42");
+    let ChildEntry::Occupied(node) = entry else {
+        panic!("expected occupied entry");
+    };
+    assert_eq!(node.name(), "child2@42");
+}
+
+#[test]
+fn child_entry_occupied_matches_without_unit_address() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+
+    let entry = root.child_entry("child2");
+
+    assert_eq!(entry.name(), "child2@42");
+    let ChildEntry::Occupied(node) = entry else {
+        panic!("expected occupied entry");
+    };
+    assert_eq!(node.name(), "child2@42");
+}
+
+#[test]
+fn child_entry_vacant_inserts() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children.dtb"
+    )))
+    .unwrap();
+    let mut root = fdt.root_mut();
+
+    let entry = root.child_entry("chosen");
+    assert_eq!(entry.name(), "chosen");
+    let ChildEntry::Vacant(vacant) = entry else {
+        panic!("expected vacant entry");
+    };
+    assert_eq!(vacant.name(), "chosen");
+
+    let chosen = vacant.insert().unwrap();
+
+    assert_eq!(chosen.name(), "chosen");
+    assert!(root.child("chosen").is_some());
+    assert_valid(&fdt);
+}
+
+#[test]
+fn child_entry_inserts_after_nested_children_and_nops() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children_nested.dtb"
+    )))
+    .unwrap();
+    let mut root = fdt.root_mut();
+    assert!(root.remove_child("child3"));
+
+    let child4 = root.child_entry("child4").or_insert().unwrap();
+
+    assert_eq!(child4.name(), "child4");
+    let children: Vec<_> = root.children().map(Node::name).collect();
+    assert_eq!(children, ["child1", "child4"]);
+    assert!(fdt.as_read_only().find_node("/child1/child2").is_some());
+    assert_valid(&fdt);
+}
+
+#[test]
+fn child_entry_nested_insert_lands_under_parent() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children.dtb"
+    )))
+    .unwrap();
+    let mut child1 = fdt.find_node_mut("/child1").unwrap();
+
+    child1.child_entry("nested").or_insert().unwrap();
+
+    let ro = fdt.as_read_only();
+    assert!(ro.find_node("/child1/nested").is_some());
+    assert!(ro.find_node("/nested").is_none());
+    assert!(ro.find_node("/child2@42/nested").is_none());
+    assert_valid(&fdt);
+}
+
+#[test]
+fn child_entry_ambiguous_match_returns_first_without_inserting() {
+    let dtb = include_bytes!("dtb/test_standard.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut cpus = fdt.find_node_mut("/cpus").unwrap();
+
+    let entry = cpus.child_entry("cpu");
+
+    let ChildEntry::Occupied(cpu) = entry else {
+        panic!("expected occupied entry");
+    };
+    assert_eq!(cpu.name(), "cpu@0");
+
+    let inserted = cpus.child_entry("cpu").or_insert().unwrap();
+
+    assert_eq!(inserted.name(), "cpu@0");
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn child_entry_occupied_preserves_parent_address_space() {
+    let mut fdt = FdtMut::new(*include_bytes!("dtb/test_children.dtb")).unwrap();
+    let mut root = fdt.root_mut();
+
+    let entry = root.child_entry("child2");
+
+    let ChildEntry::Occupied(child) = entry else {
+        panic!("expected occupied entry");
+    };
+    assert_eq!(
+        child.parent_address_space(),
+        AddressSpaceProperties {
+            address_cells: 1,
+            size_cells: 0,
+        }
+    );
+}
+
+#[test]
+fn child_entry_vacant_insert_sets_parent_address_space() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children.dtb"
+    )))
+    .unwrap();
+    let mut root = fdt.root_mut();
+
+    let ChildEntry::Vacant(vacant) = root.child_entry("chosen") else {
+        panic!("expected vacant entry");
+    };
+    let chosen = vacant.insert().unwrap();
+
+    assert_eq!(
+        chosen.parent_address_space(),
+        AddressSpaceProperties {
+            address_cells: 1,
+            size_cells: 0,
+        }
+    );
+    assert_valid(&fdt);
+}
+
+#[test]
+fn child_entry_or_insert_returns_existing() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut root = fdt.root_mut();
+
+    let child = root.child_entry("child2").or_insert().unwrap();
+
+    assert_eq!(child.name(), "child2@42");
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn child_entry_or_insert_creates_when_vacant() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children.dtb"
+    )))
+    .unwrap();
+    let mut root = fdt.root_mut();
+
+    let chosen = root.child_entry("chosen").or_insert().unwrap();
+
+    assert_eq!(chosen.name(), "chosen");
+    assert!(root.child("chosen").is_some());
+    assert_valid(&fdt);
+}
+
+#[test]
+fn child_entry_rejects_invalid_names() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+
+    for invalid in ["", "bad name", "cpu@"] {
+        let err = fdt.root_mut().child_entry(invalid).or_insert().unwrap_err();
+        assert_eq!(err, FdtMutError::InvalidNodeName);
+    }
+
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn child_entry_out_of_space_preserves_blob() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+
+    let err = fdt
+        .root_mut()
+        .child_entry("brand-new")
+        .or_insert()
+        .unwrap_err();
+
+    assert!(matches!(
+        err,
+        FdtMutError::Resize(BufferError::OutOfSpace { .. })
+    ));
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn find_or_add_child_finds_existing() {
+    let dtb = include_bytes!("dtb/test_children.dtb");
+    let mut fdt = FdtMut::new(*dtb).unwrap();
+    let mut root = fdt.root_mut();
+
+    let child = root.find_or_add_child("child2").unwrap();
+
+    assert_eq!(child.name(), "child2@42");
+    assert_eq!(fdt.as_read_only().data(), dtb);
+}
+
+#[test]
+fn find_or_add_child_creates_missing() {
+    let mut fdt = FdtMut::new(dtb_in_array::<1024>(include_bytes!(
+        "dtb/test_children.dtb"
+    )))
+    .unwrap();
+    let mut root = fdt.root_mut();
+
+    root.find_or_add_child("chosen")
+        .unwrap()
+        .add_property("bootargs", "ok")
+        .unwrap();
+
+    let chosen = root.find_or_add_child("chosen").unwrap();
+    assert_eq!(
+        chosen.property("bootargs").unwrap().value_as::<&str>(),
+        Ok("ok")
+    );
+    assert_valid(&fdt);
 }
