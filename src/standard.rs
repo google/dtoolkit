@@ -45,6 +45,25 @@ pub trait TreeStandard<'a>: Tree<'a> {
 
     /// Returns the root's `/memory` nodes in tree order.
     ///
+    /// Selection uses the node name without its unit address and does not
+    /// check the `device_type` property. On a nonconforming tree, this includes
+    /// `memory@0` even if its type is missing and excludes `ram@0` even if its
+    /// type is `memory`.
+    ///
+    /// To select root children by the first `device_type` string instead,
+    /// filter the children directly:
+    ///
+    /// ```
+    /// use dtoolkit::{Node, Property, Tree};
+    ///
+    /// # fn example<'a>(tree: impl Tree<'a>) {
+    /// let banks = tree.root().children().filter(|node| {
+    ///     node.property("device_type")
+    ///         .is_some_and(|p| p.value().starts_with(b"memory\0"))
+    /// });
+    /// # }
+    /// ```
+    ///
     /// A valid device tree has at least one memory node. If none are present,
     /// the iterator is empty.
     fn memory(self) -> impl Iterator<Item = Memory<Self::Node>> + use<'a, Self> {
