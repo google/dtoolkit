@@ -152,7 +152,7 @@ impl<'a> OverlayApplier<'a> {
                 .and_then(|s| s.strip_prefix(b"/__overlay__"))
             {
                 if target_path == "/" {
-                    // A label on __overlay__ itself leaves only the string terminator.
+                    // A label on __overlay__ leaves only the final NUL.
                     if subpath.is_empty() || subpath == b"\0" {
                         new_val_str.push(b'/');
                     } else {
