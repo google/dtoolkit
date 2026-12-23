@@ -56,12 +56,15 @@ pub trait TreeStandard<'a>: Tree<'a> {
     /// ```
     /// use dtoolkit::{Node, Property, Tree};
     ///
-    /// # fn example<'a>(tree: impl Tree<'a>) {
-    /// let banks = tree.root().children().filter(|node| {
+    /// # let dtb = include_bytes!("../tests/dtb/test_memory_nodes.dtb");
+    /// let tree = dtoolkit::fdt::Fdt::new(dtb).unwrap();
+    /// let mut banks = tree.root().children().filter(|node| {
     ///     node.property("device_type")
     ///         .is_some_and(|p| p.value().starts_with(b"memory\0"))
     /// });
-    /// # }
+    /// assert_eq!(banks.next().unwrap().name(), "memory@0");
+    /// assert_eq!(banks.next().unwrap().name(), "memory@2000");
+    /// assert!(banks.next().is_none());
     /// ```
     ///
     /// A valid device tree has at least one memory node. If none are present,
