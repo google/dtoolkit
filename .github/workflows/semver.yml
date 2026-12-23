@@ -1,0 +1,65 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+# https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+# <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+# option. This file may not be copied, modified, or distributed
+# except according to those terms.
+
+name: Semver
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+permissions: {}
+
+jobs:
+  semver:
+    name: Semver API checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check if PR title declares a breaking change
+        id: breaking
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if printf '%s\n' "$PR_TITLE" | grep -Eq '^[a-zA-Z]+(\([^)]+\))?!:'; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check semver
+        id: semver
+        continue-on-error: ${{ steps.breaking.outputs.allowed == 'true' }}
+        uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
+        with:
+          package: dtoolkit
+          baseline-rev: ${{ github.event.pull_request.base.sha }}
+          feature-group: all-features
+
+      - name: Explain semver failure
+        if: failure() && steps.semver.outcome == 'failure'
+        run: >-
+          echo "::error title=Semver check failed::Remove the breaking API changes,
+          or mark the PR as breaking by adding '!' to its title (e.g. 'feat(fdt)!: ...').
+          See the 'Check semver' step log for details."
+
+      - name: Note allowed breaking change
+        if: steps.semver.outcome == 'failure' && steps.breaking.outputs.allowed == 'true'
+        run: >-
+          echo "::warning title=Breaking API change::Semver check failed, but this is
+          allowed because the PR title is marked with '!'.
+          See the 'Check semver' step log for details."
