@@ -152,7 +152,8 @@ impl<'a> OverlayApplier<'a> {
                 .and_then(|s| s.strip_prefix(b"/__overlay__"))
             {
                 if target_path == "/" {
-                    if subpath.is_empty() {
+                    // A label on __overlay__ itself leaves only the string terminator.
+                    if subpath.is_empty() || subpath == b"\0" {
                         new_val_str.push(b'/');
                     } else {
                         new_val_str.extend_from_slice(subpath);
@@ -477,6 +478,24 @@ mod tests {
 
     use super::*;
     use crate::model::{DeviceTreeNode, DeviceTreeProperty};
+
+    #[test]
+    fn rewrite_root_overlay_symbols() {
+        let targets = [("fragment@0".to_string(), "/".to_string())];
+        for (path, expected) in [
+            ("/fragment@0/__overlay__", "/"),
+            ("/fragment@0/__overlay__/", "/"),
+            ("/fragment@0/__overlay__/child", "/child"),
+        ] {
+            let mut symbols = DeviceTreeNode::builder("__symbols__").unwrap().build();
+            let label = DeviceTreeProperty::new("label", path).unwrap();
+            OverlayApplier::rewrite_symbol(&targets, &mut symbols, &label).unwrap();
+            assert_eq!(
+                symbols.property("label").unwrap().value_as::<&str>(),
+                Ok(expected)
+            );
+        }
+    }
 
     #[test]
     fn merge_node_works() {
