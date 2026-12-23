@@ -12,7 +12,7 @@ use core::fmt::{self, Display, Formatter};
 
 use super::Fdt;
 use crate::Node;
-use crate::fdt::event::FdtEventIter;
+use crate::fdt::event::{FdtDescendantIter, FdtEventIter};
 use crate::fdt::property::{FdtPropIter, FdtProperty};
 use crate::fdt::raw::RawCursor;
 use crate::standard::{AddressSpaceProperties, NodeStandard};
@@ -119,11 +119,10 @@ impl<'a> FdtNode<'a> {
     /// the last one is its end. Each `BeginNode` and `EndNode` carries the
     /// depth of its node below this node, which is 0 for this node itself.
     ///
-    /// The events do not carry an [`FdtNode`], because an `FdtNode` needs the
-    /// `#address-cells` and `#size-cells` properties of its parent, which a
-    /// single pass without memory allocation cannot provide. The `offset` of
-    /// [`FdtEvent::BeginNode`] can be passed to [`Fdt::node_at_offset`] to
-    /// get the node (in linear time).
+    /// To obtain typed nodes with their parent address space, use
+    /// [`Self::descendants`]. The `offset` of [`FdtEvent::BeginNode`] can
+    /// also be passed to [`Fdt::node_at_offset`] to look up an individual
+    /// node (in linear time).
     ///
     /// # Performance
     ///
@@ -167,6 +166,54 @@ impl<'a> FdtNode<'a> {
     #[must_use]
     pub fn events(self) -> FdtEventIter<'a> {
         FdtEventIter::new(self)
+    }
+
+    /// Returns the descendants of this node in depth-first order.
+    ///
+    /// The first item is the first child of this node. Each descendant
+    /// carries its parent's address and size cells, so methods such as
+    /// [`NodeStandard::reg`] interpret the descendant's properties correctly.
+    /// The iterator uses fixed storage and visits nodes without rescanning
+    /// their children. It reads each node's address space as
+    /// [`Node::children`] does.
+    ///
+    /// # Errors
+    ///
+    /// Yields [`FdtErrorKind::MaxDepthExceeded`] once and then ends if nesting
+    /// exceeds 64 nodes, counting this starting node as the first.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the [`Fdt`] was constructed using [`Fdt::new_unchecked`] or
+    /// [`Fdt::from_raw_unchecked`] and is invalid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dtoolkit::fdt::Fdt;
+    /// use dtoolkit::standard::NodeStandard;
+    /// use dtoolkit::{Node, Tree};
+    ///
+    /// # let dtb = include_bytes!("../../tests/dtb/test_standard.dtb");
+    /// let fdt = Fdt::new(dtb)?;
+    /// let cpus = fdt.find_node("/cpus").unwrap();
+    /// let mut addresses = Vec::new();
+    /// for node in cpus.descendants() {
+    ///     let node = node?;
+    ///     if let Some(registers) = node.reg()? {
+    ///         for register in registers {
+    ///             addresses.push((node.name(), register.address::<u64>()?));
+    ///         }
+    ///     }
+    /// }
+    /// assert_eq!(addresses, [("cpu@0", 0)]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// [`FdtErrorKind::MaxDepthExceeded`]: crate::error::FdtErrorKind::MaxDepthExceeded
+    #[must_use]
+    pub fn descendants(self) -> FdtDescendantIter<'a> {
+        FdtDescendantIter::new(self)
     }
 
     pub(crate) fn fmt_recursive(&self, f: &mut Formatter, indent: usize) -> fmt::Result {

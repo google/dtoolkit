@@ -943,6 +943,116 @@ fn events_on_traversal_dtb() {
     assert_eq!(events.next(), None);
 }
 
+#[test]
+fn descendants_stay_within_the_starting_subtree() {
+    fn names(node: FdtNode<'_>) -> Vec<&str> {
+        node.descendants()
+            .map(|child| child.unwrap().name())
+            .collect()
+    }
+
+    let fdt = Fdt::new(include_bytes!("dtb/test_traversal.dtb")).unwrap();
+    assert_eq!(names(fdt.root()), ["a", "b", "c", "d"]);
+    assert_eq!(names(fdt.find_node("/a").unwrap()), ["b", "c"]);
+    assert_eq!(names(fdt.find_node("/a/b/c").unwrap()), Vec::<&str>::new());
+}
+
+#[test]
+fn descendants_decode_registers_in_the_parents_address_space() {
+    const ADDRESS_CELLS: &[u8] = b"#address-cells\0";
+    const SIZE_CELLS: &[u8] = b"#size-cells\0";
+    let size_offset = u32::try_from(ADDRESS_CELLS.len()).unwrap();
+    let reg_offset = size_offset + u32::try_from(SIZE_CELLS.len()).unwrap();
+    let strings = [ADDRESS_CELLS, SIZE_CELLS, b"reg\0"].concat();
+
+    let mut structure = Vec::new();
+    push_begin_node(&mut structure, "");
+    push_prop(&mut structure, 0, &1u32.to_be_bytes());
+    push_prop(&mut structure, size_offset, &1u32.to_be_bytes());
+    push_begin_node(&mut structure, "bus");
+    push_prop(&mut structure, 0, &2u32.to_be_bytes());
+    push_prop(&mut structure, size_offset, &0u32.to_be_bytes());
+    push_begin_node(&mut structure, "device@100000020");
+    push_prop(
+        &mut structure,
+        reg_offset,
+        &[1u32.to_be_bytes(), 0x20u32.to_be_bytes()].concat(),
+    );
+    push_token(&mut structure, FDT_END_NODE);
+    push_token(&mut structure, FDT_END_NODE);
+    push_begin_node(&mut structure, "device@30");
+    push_prop(
+        &mut structure,
+        reg_offset,
+        &[0x30u32.to_be_bytes(), 0x40u32.to_be_bytes()].concat(),
+    );
+    push_token(&mut structure, FDT_END_NODE);
+    push_begin_node(&mut structure, "default-bus");
+    push_begin_node(&mut structure, "device@200000050");
+    push_prop(
+        &mut structure,
+        reg_offset,
+        &[
+            2u32.to_be_bytes(),
+            0x50u32.to_be_bytes(),
+            0x60u32.to_be_bytes(),
+        ]
+        .concat(),
+    );
+    for token in [FDT_END_NODE, FDT_END_NODE, FDT_END_NODE, FDT_END] {
+        push_token(&mut structure, token);
+    }
+
+    let dtb = build_dtb(&structure, &strings);
+    let fdt = Fdt::new(&dtb).unwrap();
+    let registers: Vec<_> = fdt
+        .root()
+        .descendants()
+        .map(Result::unwrap)
+        .filter_map(|node| {
+            let mut ranges = node.reg().unwrap()?;
+            let range = ranges.next().unwrap();
+            assert!(ranges.next().is_none());
+            Some((
+                node.name(),
+                range.address::<u64>().unwrap(),
+                range.size::<u32>().unwrap(),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        registers,
+        [
+            ("device@100000020", 0x1_0000_0020, 0),
+            ("device@30", 0x30, 0x40),
+            ("device@200000050", 0x2_0000_0050, 0x60),
+        ]
+    );
+}
+
+#[test]
+fn descendants_report_the_depth_limit_once() {
+    let dtb = build_chain_dtb(65);
+    let fdt = Fdt::with_options(&dtb, FdtOptions::new().max_depth(66)).unwrap();
+    let mut descendants = fdt.root().descendants();
+
+    for _ in 0..63 {
+        assert!(descendants.next().unwrap().is_ok());
+    }
+    let error = descendants.next().unwrap().unwrap_err();
+    assert_eq!(error.kind, FdtErrorKind::MaxDepthExceeded);
+    assert!(descendants.next().is_none());
+    assert!(descendants.next().is_none());
+
+    // The limit counts from the starting node, even when it is below the root.
+    let subtree = fdt.find_node("/a/a").unwrap();
+    let count = subtree
+        .descendants()
+        .try_fold(0, |count, node| node.map(|_| count + 1))
+        .unwrap();
+    assert_eq!(count, 63);
+}
+
 /// Number of nodes in the generated DTBs used by the large `events_*` tests.
 ///
 /// Visiting a 100,000-deep chain through `children()` takes minutes, while

@@ -271,6 +271,10 @@ impl RawBeginNode {
         self.offset as usize
     }
 
+    pub(crate) const fn offset_u32(self) -> u32 {
+        self.offset
+    }
+
     pub(crate) const fn name_offset(self) -> usize {
         self.offset as usize + FDT_TAGSIZE
     }
