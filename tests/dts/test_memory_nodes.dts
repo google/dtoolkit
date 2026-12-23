@@ -1,0 +1,30 @@
+/dts-v1/;
+
+/ {
+    #address-cells = <1>;
+    #size-cells = <1>;
+
+    memory@0 {
+        device_type = "memory";
+        reg = <0 0x1000>;
+    };
+
+    memory-controller@1000 {
+        reg = <0x1000 0x1000>;
+    };
+
+    memory@2000 {
+        device_type = "memory";
+        reg = <0x2000 0x3000>;
+    };
+
+    bus {
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        memory@5000 {
+            device_type = "memory";
+            reg = <0x5000 0x1000>;
+        };
+    };
+};

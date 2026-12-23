@@ -39,7 +39,7 @@ fuzz_target!(|data: &[u8]| {
             }
         }
 
-        if let Ok(memory) = fdt.memory() {
+        for memory in fdt.memory() {
             let _ = memory
                 .initial_mapped_area()
                 .map(|areas| areas.map(|areas| areas.for_each(drop)));

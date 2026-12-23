@@ -152,10 +152,42 @@ fn memory_fdt() {
     let fdt = Fdt::new(dtb).unwrap();
     memory(fdt);
 
-    let memory = fdt.memory().unwrap();
+    let memory = fdt.memory().next().unwrap();
     assert!(format!("{memory}").starts_with("memory@80000000 {"));
     let shared = fdt.reserved_memory().unwrap().next().unwrap();
     assert!(format!("{shared}").starts_with("shared {"));
+}
+
+#[test]
+fn multiple_memory_nodes_fdt() {
+    let fdt = Fdt::new(include_bytes!("dtb/test_memory_nodes.dtb")).unwrap();
+    multiple_memory_nodes(fdt);
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn multiple_memory_nodes_model() {
+    let fdt = Fdt::new(include_bytes!("dtb/test_memory_nodes.dtb")).unwrap();
+    let tree = DeviceTree::from_fdt(&fdt);
+    multiple_memory_nodes(&tree);
+}
+
+fn multiple_memory_nodes<'a, T: Tree<'a>>(tree: T) {
+    let banks: Vec<_> = tree
+        .memory()
+        .map(|node| {
+            let reg = node.reg().unwrap().unwrap().next().unwrap();
+            (
+                node.name(),
+                reg.address::<u32>().unwrap(),
+                reg.size::<u32>().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        banks,
+        vec![("memory@0", 0, 0x1000), ("memory@2000", 0x2000, 0x3000)]
+    );
 }
 
 #[cfg(feature = "write")]
@@ -168,7 +200,7 @@ fn memory_model() {
 }
 
 fn memory<'a, T: Tree<'a>>(tree: T) {
-    let memory = tree.memory().expect("/memory should exist");
+    let memory = tree.memory().next().expect("/memory should exist");
     assert_eq!(memory.name(), "memory@80000000");
     assert!(memory.hotpluggable());
 
@@ -216,10 +248,7 @@ fn memory_missing_model() {
 }
 
 fn memory_missing<'a, T: Tree<'a>>(tree: T) {
-    assert!(matches!(
-        tree.memory(),
-        Err(dtoolkit::error::StandardError::MemoryMissing)
-    ));
+    assert!(tree.memory().next().is_none());
     assert!(tree.reserved_memory().is_none());
 }
 
