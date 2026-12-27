@@ -94,10 +94,22 @@ fn apply_overlay_with_external_fixups_and_symbols() {
 
 #[test]
 fn apply_overlay_dependent_fragments() {
-    // Just verify it applies without error
-    let _base = apply_overlay!(
+    let base = apply_overlay!(
         "overlay_dependent_base.dtb",
         "overlay_dependent_overlay.dtb"
+    );
+
+    let new_node = base.find_node("/soc/new-node").unwrap();
+    assert_eq!(
+        new_node.property("status").unwrap().value_as::<&str>(),
+        Ok("okay")
+    );
+    assert!(new_node.child("child").is_some());
+
+    let symbols = base.find_node("/__symbols__").unwrap();
+    assert_eq!(
+        symbols.property("child_node").unwrap().value_as::<&str>(),
+        Ok("/soc/new-node/child")
     );
 }
 
