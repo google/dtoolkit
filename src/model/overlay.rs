@@ -108,8 +108,8 @@ impl<'a> OverlayApplier<'a> {
             .collect();
         let mut fragment_targets = Vec::new();
 
-        // Merge each fragment before resolving the next target, which may be a node
-        // that an earlier fragment added.
+        // Merge each fragment before resolving the next target, which may be a
+        // node that an earlier fragment added.
         for frag_name in frag_names {
             if let Some(node) = overlay.root.child(&frag_name) {
                 let target_path = self.resolve_fragment_target_path(Fragment { node })?;
