@@ -9,7 +9,7 @@
 use dtoolkit::error::PropertyError;
 use dtoolkit::fdt::Fdt;
 #[cfg(feature = "write")]
-use dtoolkit::model::DeviceTree;
+use dtoolkit::model::{DeviceTree, DeviceTreeNode, DeviceTreeProperty};
 use dtoolkit::standard::{NodeStandard, TreeStandard};
 use dtoolkit::{Node, Tree};
 
@@ -161,8 +161,6 @@ fn memory_fdt() {
 #[cfg(feature = "write")]
 #[test]
 fn memory_selects_by_name_even_when_device_type_disagrees() {
-    use dtoolkit::model::{DeviceTreeNode, DeviceTreeProperty};
-
     let mut tree = DeviceTree::new();
     for (name, kind) in [
         ("ram@0", Some("memory")),

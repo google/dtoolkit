@@ -62,9 +62,9 @@ pub trait TreeStandard<'a>: Tree<'a> {
     ///     node.property("device_type")
     ///         .is_some_and(|p| p.value().starts_with(b"memory\0"))
     /// });
-    /// assert_eq!(banks.next().unwrap().name(), "memory@0");
-    /// assert_eq!(banks.next().unwrap().name(), "memory@2000");
-    /// assert!(banks.next().is_none());
+    /// # assert_eq!(banks.next().unwrap().name(), "memory@0");
+    /// # assert_eq!(banks.next().unwrap().name(), "memory@2000");
+    /// # assert!(banks.next().is_none());
     /// ```
     ///
     /// A valid device tree has at least one memory node. If none are present,
