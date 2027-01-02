@@ -1,13 +1,30 @@
 /dts-v1/;
 /plugin/;
 
-&{/} {
-    soc {
-        new_node: new-node {
+/ {
+    // `&new_node { ... };` would be merged into fragment@0 by dtc.
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            soc {
+                new_node: new-node {
+                };
+            };
         };
     };
-};
 
-&new_node {
-    status = "okay";
+    fragment@1 {
+        target = <&new_node>;
+        __overlay__ {
+            status = "okay";
+        };
+    };
+
+    fragment@2 {
+        target-path = "/soc/new-node";
+        __overlay__ {
+            child_node: child {
+            };
+        };
+    };
 };

@@ -102,15 +102,20 @@ impl<'a> OverlayApplier<'a> {
             &mut self.phandles,
         )?;
 
-        let overlay_view = Overlay {
-            node: overlay.root(),
-        };
+        let frag_names: Vec<String> = Overlay::new(overlay.root())
+            .fragments()
+            .map(|frag| frag.name().to_string())
+            .collect();
         let mut fragment_targets = Vec::new();
 
-        for frag in overlay_view.fragments() {
-            let frag_name = frag.name().to_string();
-            let target_path = self.resolve_fragment_target_path(frag)?;
-            fragment_targets.push((frag_name, target_path));
+        // Merge each fragment before resolving the next target, which may be a
+        // node that an earlier fragment added.
+        for frag_name in frag_names {
+            if let Some(node) = overlay.root.child(&frag_name) {
+                let target_path = self.resolve_fragment_target_path(Fragment { node })?;
+                self.merge_fragment(&mut overlay, &frag_name, &target_path)?;
+                fragment_targets.push((frag_name, target_path));
+            }
         }
 
         if let Some(symbols_node) = overlay.root.remove_child(NODE_SYMBOLS) {
@@ -125,10 +130,6 @@ impl<'a> OverlayApplier<'a> {
             for sym_prop in symbols_node.properties() {
                 Self::rewrite_symbol(&fragment_targets, base_symbols, sym_prop)?;
             }
-        }
-
-        for (frag_name, target_path) in &fragment_targets {
-            self.merge_fragment(&mut overlay, frag_name, target_path)?;
         }
 
         Ok(())
