@@ -9,7 +9,7 @@
 use dtoolkit::error::PropertyError;
 use dtoolkit::fdt::Fdt;
 #[cfg(feature = "write")]
-use dtoolkit::model::DeviceTree;
+use dtoolkit::model::{DeviceTree, DeviceTreeNode, DeviceTreeProperty};
 use dtoolkit::standard::{NodeStandard, TreeStandard};
 use dtoolkit::{Node, Tree};
 
@@ -156,6 +156,32 @@ fn memory_fdt() {
     assert!(format!("{memory}").starts_with("memory@80000000 {"));
     let shared = fdt.reserved_memory().unwrap().next().unwrap();
     assert!(format!("{shared}").starts_with("shared {"));
+}
+
+#[cfg(feature = "write")]
+#[test]
+fn memory_selects_by_name_even_when_device_type_disagrees() {
+    let mut tree = DeviceTree::new();
+    for (name, kind) in [
+        ("ram@0", Some("memory")),
+        ("memory@1000", Some("other")),
+        ("memory@2000", None),
+    ] {
+        let mut node = DeviceTreeNode::builder(name).unwrap().build();
+        if let Some(kind) = kind {
+            node.add_property(DeviceTreeProperty::new("device_type", kind).unwrap());
+        }
+        tree.root.add_child(node);
+    }
+
+    let expected = ["memory@1000", "memory@2000"];
+    assert_eq!(
+        tree.memory().map(|n| n.name()).collect::<Vec<_>>(),
+        expected
+    );
+    let bytes = tree.to_dtb();
+    let fdt = Fdt::new(&bytes).unwrap();
+    assert_eq!(fdt.memory().map(|n| n.name()).collect::<Vec<_>>(), expected);
 }
 
 #[test]
